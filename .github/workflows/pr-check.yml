@@ -25,6 +25,7 @@ jobs:
           node scripts/test-content-guard.js
           node scripts/test-platform-schedule.js
           node scripts/test-keepalive-config.js
+          node scripts/test-built-in-server-startup.js
           node --test cloud/cloud.test.mjs
           yarn test:publish-abnormal
           yarn test:publish-failure-queue

@@ -1,7 +1,8 @@
 /* eslint-disable prefer-promise-reject-errors */
 import app from './server'
 import http from "http";
-const port = process.env.userConfig.BuiltInServerPort
+import { BuiltInServerPort as port } from "../config/const";
+let starting = null;
 var server = null
 app.set('port', port)
 
@@ -44,10 +45,13 @@ function tryListen(remaining, resolve, reject) {
 
 export default {
   StatrServer () {
-    return new Promise((resolve, reject) => {
+    if (server?.listening) return Promise.resolve('服务端运行中' + port);
+    if (starting) return starting;
+    starting = new Promise((resolve, reject) => {
       console.log('启动服务--------', port)
       tryListen(MAX_BIND_RETRY, resolve, reject)
-    })
+    }).finally(() => { starting = null });
+    return starting;
   },
   StopServer () {
     return new Promise((resolve, reject) => {
