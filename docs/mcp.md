@@ -1,0 +1,244 @@
+# MCP Server 说明
+
+仓库内置 `mcp/` 子包，实现了 [Model Context Protocol](https://modelcontextprotocol.io) Server，让支持 MCP 的 AI 工具**无需 shell 调用**即可直接操作 MatrixMedia。
+
+MCP **不直接请求 HTTP**，而是通过 stdio transport 接收 tool 调用，内部 `spawn` CLI 子进程完成实际操作。
+
+## 构建
+
+```bash
+cd mcp && npm install && npm run build
+```
+
+构建产物：`mcp/dist/index.js`
+
+## 配置 AI 工具
+
+MCP Server 按以下顺序寻找 MatrixMedia：环境变量 `MATRIXMEDIA_BIN`（可执行文件绝对路径）→ PATH 中的 `matrixmedia` →
+默认安装位置（macOS `/Applications/matrixmedia.app`、Windows `%LOCALAPPDATA%\Programs\matrixmedia`、Linux `/opt/matrixmedia`）→
+`MATRIXMEDIA_DIR` 指向的源码仓库（开发模式）。已安装桌面端时无需设置任何环境变量；以下示例为源码开发模式，
+`MATRIXMEDIA_DIR` 设为本仓库根目录的绝对路径。
+
+**Claude Desktop**（`~/Library/Application Support/Claude/claude_desktop_config.json`）：
+
+```json
+{
+  "mcpServers": {
+    "matrixmedia": {
+      "command": "node",
+      "args": ["<MATRIXMEDIA_DIR>/mcp/dist/index.js"],
+      "env": {
+        "MATRIXMEDIA_DIR": "<MATRIXMEDIA_DIR>"
+      }
+    }
+  }
+}
+```
+
+**Cursor / Cline**（`.cursor/mcp.json` 或全局 MCP 配置，格式相同）：
+
+```json
+{
+  "mcpServers": {
+    "matrixmedia": {
+      "command": "node",
+      "args": ["<MATRIXMEDIA_DIR>/mcp/dist/index.js"],
+      "env": {
+        "MATRIXMEDIA_DIR": "<MATRIXMEDIA_DIR>"
+      }
+    }
+  }
+}
+```
+
+重启 AI 工具后即可在对话中调用下方 tool。
+
+## Tool 一览
+
+| Tool              | 底层 CLI                  | 说明                                           |
+| ----------------- | ------------------------- | ---------------------------------------------- |
+| `list_accounts`   | `cli accounts --json`     | 列出本机已登录账号，支持按平台过滤             |
+| `list_history`    | `cli history --json`      | 查询本机发布记录，支持按平台/状态/天数过滤     |
+| `publish_video`   | `cli publish ...`         | 发布视频（后台任务，支持草稿和定时发布）       |
+| `publish_article` | `cli publish-article ...` | 发布掘金文章（后台任务，需已登录掘金账号）     |
+| `get_publish_status` | —                      | 查询发布任务进度与结果                         |
+
+### 长任务与 get_publish_status
+
+视频上传可能需要数分钟到数十分钟，而多数 MCP 客户端（如 WorkBuddy）要求单次调用约 30 秒内返回。
+`publish_video` / `publish_article` 最多阻塞 20 秒（环境变量 `MATRIXMEDIA_INLINE_WAIT_MS` 可调）：
+
+- 期间完成：直接返回最终结果；失败则直接返回错误。
+- 仍在执行：返回 `{ "status": "running", "jobId": "..." }`，再用 `get_publish_status({ jobId, waitSeconds? })` 轮询；
+  `waitSeconds` 默认 20、最大 25，任务完成会提前返回。
+- 运行中以完全相同的参数再次调用发布，会返回同一个 `jobId`（`reused: true`），不会重复上传。
+- 任务记录仅保存在内存中，MCP Server 重启后 `get_publish_status` 会提示未找到任务，此时用 `list_history` 核对结果。
+
+> 此前版本通过 `notifications/progress` 汇报进度并阻塞至上传完成，现已改为上述后台任务模式。
+
+### list_accounts
+
+| 参数       | 必填 | 说明                                                                              |
+| ---------- | ---- | --------------------------------------------------------------------------------- |
+| `platform` | 否   | 平台过滤：`dy` / `ks` / `blbl` / `bjh` / `tt` / `sph` / `xhs` / `juejin` / `fqsp` |
+
+### list_history
+
+| 参数       | 必填 | 说明                                              |
+| ---------- | ---- | ------------------------------------------------- |
+| `days`     | 否   | 最近 N 天，默认 7                                 |
+| `platform` | 否   | 平台过滤                                          |
+| `status`   | 否   | `success` / `failed` / `publishing` / `scheduled` |
+| `all`      | 否   | 为 `true` 时返回全部历史                          |
+
+### publish_video
+
+视频元数据与 CLI / HTTP 一致：`title` 为标题，`description` 为简介，`shortTitle` 仅视频号短标题，`tags` 为标签。抖音 / 快手 / 视频号会把简介与标签拼进正文；哔哩哔哩简介和标签各自独立填写。旧字段 `bt2` 仍兼容：视频号当短标题，其他平台当简介。
+
+| 参数           | 必填 | 说明                                                          |
+| -------------- | ---- | ------------------------------------------------------------- |
+| `platform`     | 是   | `dy` / `ks` / `blbl` / `bjh` / `tt` / `sph` / `xhs` / `fqsp`  |
+| `file`         | 是   | 视频文件绝对路径                                              |
+| `title`        | 是   | 视频标题                                                      |
+| `description`  | 否   | 视频简介或正文                                                |
+| `shortTitle`   | 否   | 视频号短标题，建议 6～16 字；其他平台忽略                     |
+| `phone`        | 是   | 账号手机号，CLI 据此推导 session partition                    |
+| `bt2`          | 否   | 旧兼容字段：视频号作为短标题，其他平台作为简介                |
+| `tags`         | 否   | 标签字符串                                                    |
+| `address`      | 否   | 地址（百家号等）                                              |
+| `publishAt`    | 否   | 定时发布，`YYYY-MM-DD HH:mm:ss`                               |
+| `show`         | 否   | 是否显示底层浏览器窗口                                        |
+| `draft`             | 否   | `true` 时保存到草稿箱，不直接发布                             |
+| `cover`             | 否   | 自定义封面图片路径（抖音 / 快手 / 视频号；竖封面 3:4 比例最佳，抖音横封面基于竖封面自动生成；视频号仅收 jpg/png） |
+| `creativeStatement` | 否   | 创作声明 / 视频号视频标注                                     |
+| `sphProductId`      | 否   | 视频号商品上架编号（推荐） |
+| `dyProductUrl`      | 否   | 抖音商品挂车（**完整商品链接**；还须配合 `shortTitle` 商品短标题 ≤10 字） |
+| `dyLink`            | 否   | 抖音链接对象（`type` 支持 `none` / `product`） |
+| `ksProductName`     | 否   | 快手商品挂车（**货架中已存在的商品完整名称**，不是商品 ID） |
+| `ksLink`            | 否   | 快手链接对象（`type` 支持 `none` / `product`） |
+| `sphDramaId`        | 否   | 视频号小程序短剧挂载（**短剧名称**，如 `泳陷错恋`）                          |
+| `sphSeriesId`       | 否   | 视频号剧集挂载（**剧集名称**，视频号原生剧集）                          |
+| `sphLink`           | 否   | 视频号链接对象（`type` 支持 `none` / `product` / `mini_drama` / `sph_series`）；与 `sphProductId` / `sphDramaId` / `sphSeriesId` 同时传时优先快捷字段 |
+
+视频号商品上架草稿调用参数示例：
+
+```json
+{
+  "platform": "sph",
+  "file": "D:\\videos\\a.mp4",
+  "title": "视频标题",
+  "phone": "13800138000",
+  "description": "视频简介",
+  "shortTitle": "视频号短标题",
+  "draft": true,
+  "sphProductId": "10000591263144",
+  "creativeStatement": "含AI生成内容"
+}
+```
+
+视频号挂载小程序短剧（值填**短剧名称**，取自发布页「选择需要关联的短剧」列表）：
+
+```json
+{
+  "platform": "sph",
+  "file": "D:\\videos\\a.mp4",
+  "title": "短剧第一集",
+  "phone": "13800138000",
+  "draft": true,
+  "sphDramaId": "泳陷错恋"
+}
+```
+
+视频号挂载剧集（值填**剧集名称**；与小程序短剧互斥，一次只挂一种）：
+
+```json
+{
+  "platform": "sph",
+  "file": "D:\\videos\\a.mp4",
+  "title": "短剧第一集",
+  "phone": "13800138000",
+  "draft": true,
+  "sphSeriesId": "儿媳给我办寿宴"
+}
+```
+
+当 `platform` 不是 `sph` 时，`sphProductId` / `sphDramaId` / `sphSeriesId` / `sphLink` 会被忽略。若商品、短剧或剧集添加失败但视频已成功转存草稿，Tool 返回 `status: needs_attention`，不会误报为发布成功。
+
+### publish_article
+
+| 参数        | 必填   | 说明                   |
+| ----------- | ------ | ---------------------- |
+| `platform`  | 是     | 目前仅支持 `juejin`    |
+| `phone`     | 是     | 已登录掘金账号手机号   |
+| `title`     | 是     | 文章标题               |
+| `content`   | 二选一 | 正文内容               |
+| `file`      | 二选一 | Markdown 文件路径      |
+| `cover`     | 否     | 封面图片路径           |
+| `category`  | 否     | 分类                   |
+| `tags`      | 否     | 标签                   |
+| `summary`   | 否     | 摘要                   |
+| `publishAt` | 否     | 定时发布时间           |
+| `show`      | 否     | 是否显示底层浏览器窗口 |
+
+## 登录说明
+
+- 所有平台均需在 **GUI 中完成登录**后再通过 MCP 发布（`publish_video` / `publish_article`）。
+- MCP 运行在无头 stdio 环境，**无法弹出扫码窗口**。
+- 抖音 / 视频号可通过 CLI `cli login` 在终端完成扫码，MCP 会复用同一 session partition。
+
+## 相关文档
+
+- [CLI 说明](./cli.md)
+- [HTTP API 说明](./http-api.md)
+
+## 数据统计工具（Stats Tools）
+
+| 工具 | 说明 |
+| --- | --- |
+| `get_account_stats` | 读账号粉丝数据（本地快照）：`{phone, platform}` |
+| `sync_account_stats` | 主动采集该账号最新数据：`{phone, platform}` |
+| `get_work_stats` | 按完整标题查视频发布数据（含发布时间、互动数据）：`{phone, platform, title}` |
+
+- `platform` 取值：`dy` `sph` `blbl` `bjh` `tt` `ks` `xhs`
+- `phone` 为分组名（GUI「媒体平台管理」中的分组）
+- 数据来自本地快照；没有数据时先调 `sync_account_stats`
+
+## 评论互动工具（Comment Tools）
+
+| 工具 | 说明 |
+| --- | --- |
+| `list_comments` | 拉取账号已发布作品的评论列表（只读）：`{phone, platform, limit?, work?}` |
+| `reply_comment` | 回复评论或对作品发顶层评论（写操作，confirm 门控）：`{phone, platform, content, comment_id?, work_id?, work_title?, match_content?, root_comment_id?, confirm?}` |
+
+- `platform` 取值：`dy` `ks` `sph`（抖音 / 快手 / 视频号）
+- `phone` 为分组名（GUI「媒体平台管理」中的分组），账号需已在 GUI 登录
+- 底层 CLI：`cli comments` / `cli comments-reply`。若已安装桌面端还不包含评论子命令，可让 MCP 走源码树：`MATRIXMEDIA_BIN` 指向 `mcp/mm-dev-bin.sh`（包装脚本，把 CLI 调用转发到源码树 electron）
+- **安全设计**：`reply_comment` 默认 `confirm=false` 为 dry-run——只校验目标评论/作品存在，不发送任何内容；`confirm=true` 才真发，且单次调用只发 1 条。请仅在人工核准回复文案后使用 `confirm=true`。每次调用（含 dry-run）都会追加台账 `<userData>/comments/<分组>/<平台>/reply-log.jsonl`
+- dy/ks 通过 `match_content`（目标评论原文）在评论管理页 DOM 定位；sph 通过 `comment_id` + `work_id`/`work_title` 走助手接口
+- 环境变量 `MM_MCP_COMMENTS_ONLY=1`：只暴露以上 2 个评论 tool——用于与已安装桌面端的 matrixmedia server **并存**部署（避免发布类 tool 重复注册、避免误把发布调用路由到源码树），启动器示例见 `mcp/run-comments-mcp.sh`
+
+调用示例（arguments）：
+
+```json
+// list_comments：拉取快手账号评论（最新 50 条）
+{ "phone": "13800138000", "platform": "ks", "limit": 50 }
+
+// list_comments：按作品过滤（标题子串或 workId）
+{ "phone": "13800138000", "platform": "dy", "work": "视频标题片段" }
+
+// reply_comment：dry-run 校验（缺省 confirm=false，不发送）
+{ "phone": "13800138000", "platform": "sph",
+  "content": "感谢指正！已核对原文。",
+  "comment_id": "<评论ID>", "work_id": "export/Uz..." }
+
+// reply_comment：人工核准后真发（单条）
+{ "phone": "13800138000", "platform": "sph",
+  "content": "感谢指正！已核对原文。",
+  "comment_id": "<评论ID>", "work_id": "export/Uz...", "confirm": true }
+
+// reply_comment：对作品发顶层评论（省略 comment_id，可用于置顶评论场景）
+{ "phone": "13800138000", "platform": "ks",
+  "content": "勘误与延伸阅读见评论区置顶", "match_content": "", "work_title": "视频标题片段" }
+```
+
+返回为底层 CLI 的 JSON：`list_comments` → `{success, count, comments:[{workId, workTitle, commentId, content, nickname, createTime, likeCount, replied, ...}]}`；`reply_comment` → `{success, mode: dry|execute, ok, dryOk, errors, results:[{status, detail, ...}], logFile}`。

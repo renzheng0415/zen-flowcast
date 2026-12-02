@@ -1,0 +1,51 @@
+{
+  "name": "zen-flowcast-mcp",
+  "version": "0.3.0",
+  "description": "MCP server for Zen FlowCast — publish videos to 抖音/快手/视频号/小红书/B站/百家号/头条/番茄视频 from any MCP client. Requires the Zen FlowCast desktop app.",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "zen-flowcast-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "zen-flowcast",
+    "workbuddy",
+    "douyin",
+    "video-publish"
+  ],
+  "author": "lhl",
+  "license": "GPL-2.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/renzheng0415/zen-flowcast.git",
+    "directory": "mcp"
+  },
+  "homepage": "https://github.com/renzheng0415/zen-flowcast/blob/main/docs/mcp.md",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "prepublishOnly": "npm run build",
+    "test": "npm run build && node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.29.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.0.0",
+    "@types/node": "^20.0.0"
+  },
+  "pnpm": {
+    "overrides": {
+      "express>proxy-addr": "2.0.8"
+    }
+  }
+}

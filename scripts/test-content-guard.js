@@ -1,0 +1,11 @@
+const assert = require('node:assert/strict');
+require('@babel/register')({ presets: ['@babel/preset-env'], babelrc: false, configFile: false });
+const { normalizeGuardConfig, sanitizeContent } = require('../src/shared/contentGuard');
+const work = { title: '标题', description: '样例 https://example.org/post 删除词', shortTitle: '删除词保留', tags: ['可选', '必带', '多余'] };
+assert.deepEqual(sanitizeContent(work), work);
+const config = { enabled: true, stripUrls: true, requiredSuffix: '资料', forbiddenPatterns: ['删除词'], requiredTags: ['必带'], maxTags: 2 };
+const result = sanitizeContent(work, config);
+assert.deepEqual(result, { title: '标题 资料', description: '样例 资料', shortTitle: '保留', tags: ['必带', '可选'] });
+assert.deepEqual(sanitizeContent(result, config), result);
+assert.throws(() => normalizeGuardConfig({ requiredTags: ['甲', '乙'], maxTags: 1 }), /超过/);
+console.log('content guard checks passed');

@@ -1,0 +1,65 @@
+name: PR Check
+
+on:
+  pull_request:
+    branches:
+      - main
+      - prod
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20.15.1"
+      - name: Install dependencies
+        run: yarn
+      - name: Run unit tests
+        run: |
+          set -e
+          # 发布回执 / 退出码语义（含 #42 草稿校验）
+          node scripts/test-review-analytics.js
+          node scripts/test-content-guard.js
+          node scripts/test-platform-schedule.js
+          node scripts/test-keepalive-config.js
+          node --test cloud/cloud.test.mjs
+          yarn test:publish-abnormal
+          yarn test:publish-failure-queue
+          yarn test:publish-draft-args
+          yarn test:publish-article-args
+
+          # 内置 HTTP 服务的访问守卫（Origin 精确比对 + 写接口必须有守卫）
+          yarn test:server-request-guard
+          # 登记与历史
+          yarn test:pushdata-dedupe
+          yarn test:history-status
+          yarn test:history-args
+          yarn test:publish-history-csv
+          # 平台适配逻辑
+          yarn test:ks-description
+          yarn test:ks-no-download
+          yarn test:dy-description
+          yarn test:video-metadata-tags
+          yarn test:sph-video-product
+          yarn test:sph-video-drama
+          yarn test:sph-video-series
+          yarn test:sph-entity-options
+          # 抖快商品挂载（#31）与视频管理「获取状态」回写（#71）
+          yarn test:dy-link-options
+          yarn test:dy-ks-link-options
+          yarn test:dy-product-link
+          yarn test:dy-product-input
+          yarn test:ks-product-link
+          yarn test:product-publish-gates
+          yarn test:get-status-publish-status
+          # 截图与取消
+          yarn test:fail-screenshot
+          yarn test:fail-screenshot-timeout
+          yarn test:puppeteer-cancel
+          # 数据统计（头条作品列表一次拉全 + 评论数累加）
+          yarn test:toutiao-stats
+          # 数据趋势日视图：缺日补齐（前一日数值 + 空心点标记）
+          yarn test:stats-trend

@@ -1,0 +1,15 @@
+[Unit]
+Description=Zen Flowcast local video-channel status monitor
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/zen-flowcast
+EnvironmentFile=%h/.config/zen-flowcast/sph-monitor.env
+ExecStart=/usr/bin/node %h/.local/share/zen-flowcast/cloud/sph-monitor.mjs
+UMask=0077
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target

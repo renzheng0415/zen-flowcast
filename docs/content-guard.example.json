@@ -1,0 +1,8 @@
+{
+  "enabled": false,
+  "stripUrls": false,
+  "forbiddenPatterns": [],
+  "requiredSuffix": "",
+  "requiredTags": [],
+  "maxTags": 0
+}

@@ -1,0 +1,17 @@
+const assert = require('node:assert/strict');
+require('@babel/register')({ presets: ['@babel/preset-env'], babelrc: false, configFile: false });
+const { normalizeKeepaliveConfig, computeSessionHealth, formatWebhookPayload } = require('../src/shared/keepaliveConfig');
+const { isSphSessionInvalid } = require('../src/shared/loginState');
+const { cloudUrl } = require('../src/main/services/sphKeepalive/cloudStatusClient');
+const hour = 3600000;
+assert.equal(normalizeKeepaliveConfig().mode, 'local');
+assert.equal(normalizeKeepaliveConfig({ checkIntervalMin: 32, checkIntervalMax: 28 }).checkIntervalMax, 32);
+assert.equal(computeSessionHealth({ loggedIn: true, firstConfirmedAt: hour }, 22 * hour).status, 'expiring_soon');
+assert.equal(computeSessionHealth({ loggedIn: true, networkWarning: true }, 22 * hour).status, 'network_warn');
+assert.equal(computeSessionHealth({ loggedIn: false, networkWarning: true }, 22 * hour).status, 'expired');
+assert.equal(computeSessionHealth({ firstConfirmedAt: hour }, 40 * hour).status, 'unknown');
+assert.equal(formatWebhookPayload('feishu', 'A', 'B').content.text, 'A\nB');
+assert.equal(isSphSessionInvalid({ errCode: 300342 }), true);
+assert.equal(cloudUrl('http://127.0.0.1:18109', 'status').pathname, '/status');
+assert.throws(() => cloudUrl('http://example.org', 'status'));
+console.log('keepalive configuration checks passed');
