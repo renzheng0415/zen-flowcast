@@ -2,7 +2,7 @@
   "name": "zen-flowcast",
   "version": "1.0.0",
   "author": "renzheng0415",
-  "description": "Zen FlowCast — 开源多平台视频发布、视频号双模保活与数据复盘工作台",
+  "description": "Zen FlowCast — 开源多平台视频发布、视频号长续航与数据复盘工作台",
   "license": "GPL-2.0-only",
   "main": "./dist/electron/main.js",
   "scripts": {
@@ -166,7 +166,7 @@
       "maintainer": "Zen FlowCast contributors",
       "vendor": "Zen FlowCast",
       "synopsis": "自媒体矩阵批量发布工具",
-      "description": "Zen FlowCast — 开源多平台视频发布、视频号双模保活与数据复盘工作台",
+      "description": "Zen FlowCast — 开源多平台视频发布、视频号长续航与数据复盘工作台",
       "desktop": {
         "Name": "Zen FlowCast",
         "Comment": "自媒体矩阵批量发布工具",

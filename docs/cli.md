@@ -291,7 +291,7 @@ zen-flowcast cli comments-reply -p ks --phone 13800138000 --file replies.json --
 zen-flowcast cli comments-probe -p ks --phone 13800138000 --url "https://cp.kuaishou.com/article/comment" --wait 8000
 ```
 
-## Zen FlowCast 巡检与复盘
+## Zen FlowCast 视频号长续航与数据复盘
 
 ```sh
 zen-flowcast cli keepalive status --json

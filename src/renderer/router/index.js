@@ -16,7 +16,7 @@ export const constantRouterMap = [
     path: "/keepalive",
     component: Layout,
     hidden: true,
-    children: [{ path: "", name: "视频号保活", component: () => import("@/views/keepalive/index"), meta: { noSlide: true, title: "视频号保活" } }],
+    children: [{ path: "", name: "视频号长续航", component: () => import("@/views/keepalive/index"), meta: { noSlide: true, title: "视频号长续航" } }],
   },
   {
     path: "/data-stats",

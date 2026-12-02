@@ -1,7 +1,7 @@
 <template>
   <div class="review-page" v-loading="busy">
     <header class="review-header review-hero">
-      <div><h1>视频号保活</h1><p>巡检登录状态，在需要重新扫码时提醒。</p></div>
+      <div><h1>视频号长续航</h1><p>巡检登录状态，在需要重新扫码时提醒。</p></div>
       <el-button size="small" type="primary" :disabled="form.mode === 'off'" @click="refresh(true)">立即检查</el-button>
     </header>
     <div class="review-columns">

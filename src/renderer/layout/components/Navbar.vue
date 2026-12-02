@@ -15,7 +15,7 @@
         <el-menu-item index="/data-review">数据复盘</el-menu-item>
         <el-menu-item index="/video-manager">视频管理</el-menu-item>
         <el-menu-item :index="mediaMenuItemIndex">媒体平台管理</el-menu-item>
-        <el-menu-item index="/keepalive">保活</el-menu-item>
+        <el-menu-item index="/keepalive">长续航</el-menu-item>
         <el-menu-item index="/project-detail">项目与规范</el-menu-item>
       </el-menu>
       <div class="account-actions">
