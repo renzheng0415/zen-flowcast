@@ -1,12 +1,26 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
-import { unlink } from 'node:fs/promises';
+import { readFile, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { jsonObjects, loadAccounts, readJson, RequestError, uploadCover, uploadFile, validateInput } from './common.mjs';
 import { runChild, runtimeSeconds } from './child.mjs';
 
 const keepaliveStates = new Set(['healthy', 'expiring_soon', 'expired', 'network_warn', 'unknown']);
+
+// 发布进程实测峰值 1.1G、硬上限 1.4G。本机总内存 3.5G，只按真实 RAM 算永远过不了门槛，
+// 因此把可换页的 swap 计入余量，同时保留 RAM 绝对下限，防止整机卡死。
+const publishRamFloorKb = 896 * 1024;
+const publishHeadroomKb = (1400 + 512) * 1024;
+
+export function publishMemory(meminfo) {
+  const available = Number(meminfo.match(/^MemAvailable:\s+(\d+)\s+kB$/m)?.[1]);
+  const swapFree = Number(meminfo.match(/^SwapFree:\s+(\d+)\s+kB$/m)?.[1] ?? 0);
+  const report = { availableKb: available, swapFreeKb: swapFree, ramFloorKb: publishRamFloorKb };
+  const ok = Number.isFinite(available) && available >= publishRamFloorKb
+    && available + swapFree >= publishHeadroomKb;
+  return { ok, report };
+}
 
 function runtimeConfig(env, action) {
   const binary = env.ZEN_CLOUD_BINARY;
@@ -18,16 +32,25 @@ function runtimeConfig(env, action) {
 
 async function invokeCli(argv, env) {
   const { binary, lockFile, timeout } = runtimeConfig(env, argv[0]);
+  if (argv[0] === 'publish') {
+    const meminfo = await readFile('/proc/meminfo', 'utf8').catch(() => '');
+    const memory = publishMemory(meminfo);
+    if (!memory.ok) {
+      console.error(JSON.stringify({ event: 'host_busy', ...memory.report }));
+      return { output: '', hostBusy: true };
+    }
+  }
   const unit = `zen-flowcast-cli-${randomUUID()}.service`;
   // systemd expands dollar expressions in ExecStart arguments unless they are escaped.
   const command = ['flock', '--no-fork', '--nonblock', '--conflict-exit-code', '75', lockFile,
-    'xvfb-run', '--auto-servernum', binary, 'cli', ...argv].map((arg) => arg.replaceAll('$', () => '$$'));
+    'xvfb-run', '--auto-servernum', binary, '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', 'cli', ...argv].map((arg) => arg.replaceAll('$', () => '$$'));
   const systemdArgs = [
     '--user', '--quiet', '--collect', '--wait', '--pipe', `--unit=${unit}`,
     `--working-directory=${dirname(binary)}`, '--property=Type=exec',
     '--property=MemoryHigh=1350M', '--property=MemoryMax=1400M',
     `--property=RuntimeMaxSec=${timeout}s`, '--property=TimeoutStopSec=10s',
   ];
+  if (argv[0] === 'publish') systemdArgs.push('--property=CPUQuota=100%', '--property=Nice=5');
   if (argv[0] === 'keepalive') systemdArgs.push('--setenv=ZEN_FLOWCAST_KEEPALIVE_LOCAL_ONLY=1');
   systemdArgs.push('--', ...command);
   const result = await runChild('systemd-run', systemdArgs, { timeoutMs: (timeout + 16) * 1000 });
@@ -42,6 +65,7 @@ function failed(outcome) {
 }
 
 export function publishOutcome(result, minute) {
+  if (result.hostBusy) return failed('host_busy');
   const messages = jsonObjects(result.output);
   const receipt = messages.filter((message) => message.channel === 'puppeteerFile-done').at(-1);
   if (result.code === 5 || messages.some((message) =>
@@ -104,10 +128,16 @@ async function sync(input, accounts, env) {
   if (result.code === 75) return failed('busy');
   if (result.timedOut) return failed('timed_out');
   if (result.launchFailed) return failed('wrapper_unavailable');
-  if (result.code !== 0 || receipt?.success !== true || receipt.platform !== platform || receipt.group !== group) {
+  if (result.code !== 0 || receipt?.success !== true || !samePlatform(receipt.platform, platform) || receipt.group !== group) {
     return failed('sync_failed');
   }
   return { ok: true, outcome: 'synced', workCount: Number.isInteger(receipt.workCount) ? receipt.workCount : null };
+}
+
+const platformAlias = { dy: "抖音", sph: "视频号", douyin: "抖音", "video-channel": "视频号" };
+function samePlatform(a, b) {
+  const n = (v) => platformAlias[v] || v;
+  return n(a) === n(b);
 }
 
 function timestamp(value) {

@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { loadAccounts } from './common.mjs';
 import { startRemoteApi } from './remote-api.mjs';
 import { startMonitor } from './sph-monitor.mjs';
-import { projectStatus, publishOutcome } from './zen-cloud.mjs';
+import { projectStatus, publishMemory, publishOutcome } from './zen-cloud.mjs';
 
 const token = Buffer.alloc(32, 42).toString('hex');
 const accountConfig = JSON.stringify({
@@ -56,6 +56,22 @@ test('requires the native scheduling receipt, requested minute and navigation si
     'needs_manual_verification');
   assert.equal(publishOutcome({ code: 4, output: publishReceipt({ status: false, needsAttention: true }) }, minute).outcome,
     'publication_unconfirmed');
+});
+
+test('declines publication before starting Electron when host memory is below the floor', () => {
+  // 真实 RAM 达标且 swap 计入后总余量达标
+  assert.equal(publishMemory('MemAvailable:  1957888 kB\nSwapFree: 0 kB\n').ok, true);
+  // 真实 RAM 达标，靠 swap 补齐总余量
+  assert.equal(publishMemory('MemAvailable:  1340952 kB\nSwapFree: 1759860 kB\n').ok, true);
+  // 总余量够，但真实 RAM 低于 896 MiB 下限
+  assert.equal(publishMemory('MemAvailable:  800000 kB\nSwapFree: 4000000 kB\n').ok, false);
+  // swap 未启用，总余量按真实 RAM 计算仍不足 1912 MiB
+  assert.equal(publishMemory('MemAvailable:  1216200 kB\n').ok, false);
+  // 读不到 MemAvailable
+  assert.equal(publishMemory('MemFree: 4000000 kB\n').ok, false);
+  assert.deepEqual(publishMemory('MemAvailable:  1216200 kB\n').report,
+    { availableKb: 1216200, swapFreeKb: 0, ramFloorKb: 917504 });
+  assert.deepEqual(publishOutcome({ output: '', hostBusy: true }, minute), { ok: false, outcome: 'host_busy' });
 });
 
 test('remote API authenticates, confines uploads and pauses queued jobs after manual verification', async (t) => {
