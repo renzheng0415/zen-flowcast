@@ -165,7 +165,6 @@ async function uploadSphCustomCover(page, coverPath, horizontal = false) {
     console.log(`[sph] ${horizontal ? "4:3分享" : "3:4主页"}封面设置完成`);
   }
 }
-}
 
 /**
  * 选择视频号「视频标注」（.post-with-mark-tag）。
