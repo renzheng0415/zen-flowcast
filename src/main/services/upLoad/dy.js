@@ -326,34 +326,90 @@ async function selectDyCreativeStatementWithRetry(page, data, maxMs = 60000) {
   throw lastErr || new Error("抖音自主声明选择失败");
 }
 
-async function clickDyPublish(page, isDraftMode, platformScheduled) {
-  const submitSelector = isDraftMode
-    ? "#popover-tip-container+button"
-    : "#popover-tip-container";
-  const submitBtn = await page.waitForSelector(submitSelector, {
-    timeout: WAIT_SELECTOR_APPEAR_MS,
-  });
-  if (platformScheduled) {
-    // 打开预约面板可能横向滚动表单。还原滚动后核对实际点击点，避开遮挡按钮的侧栏。
-    const point = await submitBtn.evaluate((button) => {
-      for (let parent = button.parentElement; parent; parent = parent.parentElement) {
-        if (parent.scrollLeft) parent.scrollLeft = 0;
+async function clickDyPublish(page, isDraftMode, platformSchedule) {
+  if (platformSchedule) {
+    const submitSelector = "#popover-tip-container button";
+    const panel = '[class$="-datepicker-month-grid"][x-type="dateTime"]';
+    const verify = (scroll) => page.evaluate(({ submitSelector, panel, scroll }) => {
+      const describe = (node) => {
+        if (!node) return null;
+        const { x, y, width, height } = node.getBoundingClientRect();
+        const { display, visibility, zIndex, position, pointerEvents } = getComputedStyle(node);
+        return { tag: node.tagName, class: node.getAttribute("class"), rect: { x, y, width, height }, display, visibility, zIndex, position, pointerEvents };
+      };
+      const button = document.querySelector(submitSelector);
+      if (scroll) button?.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+      const bounds = button?.getBoundingClientRect();
+      const point = bounds ? { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 } : null;
+      const hit = point && document.elementFromPoint(point.x, point.y);
+      const sidebar = hit?.closest(".douyin-creator-master-layout-sider");
+      const trigger = button?.closest("#popover-tip-container");
+      const tips = [...document.querySelectorAll('body [role="tooltip"],body [class*="tooltip"],body [class*="Tooltip"],body [class*="popover"],body [class*="Popover"]')]
+        .filter((node) => node !== trigger && node.getClientRects().length
+          && node.textContent.trim().startsWith("点击发布后，如作品还在上传中"));
+      const radios = [...document.querySelectorAll('label,[role="radio"]')].filter((node) =>
+        node.getClientRects().length && /^(定时发布|立即发布)$/.test(node.textContent.trim()));
+      const checked = (node) => {
+        const value = node.getAttribute("data-checked") ?? node.getAttribute("aria-checked");
+        return value == null ? Boolean(node.querySelector('input[type="radio"]')?.checked) : value === "true";
+      };
+      const selected = radios.filter(checked);
+      return {
+        viewport: { width: innerWidth, height: innerHeight },
+        scheduled: selected.length === 1 && selected[0].textContent.trim() === "定时发布",
+        point, hit: describe(hit), sidebar: describe(sidebar), button: describe(button),
+        hitButton: Boolean(hit && button?.contains(hit)),
+        blocked: !button || button.disabled || button.textContent.trim() !== "发布"
+          || Boolean(trigger?.closest('[aria-disabled="true"], [inert]')),
+        panels: [...document.querySelectorAll(panel)].map(describe),
+        uploadTips: tips.map(describe),
+        time: document.querySelector('input[placeholder="日期和时间"]')?.value.trim(),
+      };
+    }, { submitSelector, panel, scroll });
+    const ensureReady = (state) => {
+      if (!state.scheduled || (state.time !== platformSchedule.formatted && state.time !== `${platformSchedule.formatted}:00`)) {
+        throw new Error("抖音预约发布时间在点击前发生变化，已停止提交");
       }
-      button.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-      const rect = button.getBoundingClientRect();
-      const y = rect.top + rect.height / 2;
-      for (const fraction of [0.5, 0.75, 0.25]) {
-        const x = rect.left + rect.width * fraction;
-        const target = document.elementFromPoint(x, y);
-        if (target && button.contains(target) && !target.closest('[disabled],[aria-disabled="true"]')) return { x, y };
+      if (state.panels.some((item) => item.display !== "none" && item.visibility === "visible"
+        && item.rect.width && item.rect.height)) throw new Error("抖音选择时间弹层仍打开，已停止提交");
+      if (state.blocked || !state.button?.rect.width || !state.button.rect.height) {
+        throw new Error("抖音预约发布按钮不可用，已停止提交");
       }
-      return null;
-    });
-    if (!point) throw new Error("抖音预约发布按钮被遮挡或不可点击，已停止提交");
-    await page.mouse.click(point.x, point.y, { delay: 200 });
-  } else {
-    await submitBtn.click({ delay: 200 });
+    };
+    const availability = await page.waitForSelector(submitSelector, { timeout: WAIT_SELECTOR_APPEAR_MS });
+    await availability.dispose();
+    let state = await verify(true);
+    console.log(`[dy] 预约发布按钮命中检查 ${JSON.stringify(state)}`);
+    ensureReady(state);
+    if (!state.hitButton && state.viewport.width < 1360) {
+      // 抖音窄窗口会裁切居中的表单，按实际命中结果扩大视口再用原生鼠标点击。
+      await page.setViewport({ width: 1360, height: Math.max(state.viewport.height, 950) });
+      await page.waitForTimeout(100);
+      state = await verify(true);
+      console.log(`[dy] 扩大视口后预约发布按钮命中检查 ${JSON.stringify(state)}`);
+      ensureReady(state);
+    }
+    if (state.hitButton) {
+      await page.mouse.click(state.point.x, state.point.y, { delay: 200 });
+    } else if (state.sidebar) {
+      // 侧栏遮挡时只能点已确认的原生按钮，避免把鼠标事件发给其他节点。
+      const clicked = await page.$eval(submitSelector, (button) => {
+        if (button.disabled || button.textContent.trim() !== "发布") return false;
+        button.click();
+        return true;
+      });
+      if (!clicked) throw new Error("抖音预约发布按钮不可用，已停止提交");
+      const after = await verify(false).catch(() => null);
+      if (after) console.log(`[dy] 原生按钮点击后中心命中 ${JSON.stringify(after.hit)}`);
+    } else {
+      throw new Error("抖音预约发布按钮被遮挡，已停止提交");
+    }
+    console.log("[dy] 已点击预约发布按钮 (#popover-tip-container button)");
+    return;
   }
+  const submitSelector = isDraftMode ? "#popover-tip-container+button" : "#popover-tip-container";
+  const submitBtn = await page.waitForSelector(submitSelector, { timeout: WAIT_SELECTOR_APPEAR_MS });
+  await submitBtn.click({ delay: 200 });
   console.log(
     isDraftMode
       ? "[dy] 已点击存草稿按钮 (#popover-tip-container+button)"
@@ -1102,7 +1158,13 @@ async function setDySchedule(page, schedule) {
 
   // Semi 用外部 mousedown 收起弹层，避免按 Tab 后仍留在日历中。
   await page.evaluate(() => document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
-  await page.waitForSelector(panel, { hidden: true, timeout: 5000 });
+  try {
+    await page.waitForSelector(panel, { hidden: true, timeout: 5000 });
+  } catch (error) {
+    if (error.name !== "TimeoutError") throw error;
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(panel, { hidden: true, timeout: 5000 });
+  }
   const read = await page.$eval(input, (node) => node.value.trim());
   const matches = read === schedule.formatted || read === `${schedule.formatted}:00`;
   if (!matches || !await page.evaluate(readScheduledRadio, false)) {
@@ -1289,7 +1351,7 @@ export default async function (page, data, window, event) {
 
     if (data.platformSchedule) await setDySchedule(page, data.platformSchedule);
     const urlBefore = readPageUrl(page);
-    await clickDyPublish(page, isDraftMode, Boolean(data.platformSchedule));
+    await clickDyPublish(page, isDraftMode, data.platformSchedule);
     // 抖音网页端没有草稿箱：点击成功 ≠ 草稿已留底，回执必须如实标注（P1-4）
     console.log(
       isDraftMode
