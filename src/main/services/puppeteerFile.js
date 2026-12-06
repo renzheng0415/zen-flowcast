@@ -330,7 +330,8 @@ async function doUpload(data, transport, queueDone, runtimeTask) {
     String(data.pt || "").replace(/状态$/, "")
   );
   const isXhsTask = isXhsPlatform(data.pt);
-  const maxRetries = getPublishAttemptLimit(data, 5);
+  // 平台预约失败后要先查作品列表，避免重传或重复提交。
+  const maxRetries = data.platformSchedule ? 1 : getPublishAttemptLimit(data, 5);
   let currentAttempt = 0;
   let finished = false;
   let activeBrowser = null;
@@ -893,7 +894,7 @@ async function doUpload(data, transport, queueDone, runtimeTask) {
               ...data,
               ...failurePayload,
               status: false,
-              message: (failurePayload && failurePayload.message) || "执行失败",
+              message: failurePayload?.message || err?.message || "执行失败",
             });
             // 先结束任务，再关窗，避免 closed 再补发一次失败回执并重复计数。
             finishOnce();

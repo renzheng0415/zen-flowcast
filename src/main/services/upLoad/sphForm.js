@@ -67,13 +67,35 @@ function readCover({ horizontal, action }) {
   const cropImages = active ? imageState([...active.querySelectorAll(".cover-croppie img.cr-image")].filter(visible)) : [];
   const cropModel = editorModel?.$refs?.cropRef;
   const uploaded = editor?.querySelector(".single-cover-uploader-wrap .finish-wrap img");
-  // 上传区缩略图先于裁剪器就绪。等裁剪器完成当前自定义封面的绑定，避免确认到视频默认帧。
-  const customCoverReady = cropModel
-    ? editorModel.useCustomCover && editorModel.customCoverPreviewUrl
-      && cropModel.isCroppieReady && cropModel.lastImageUrl === editorModel.customCoverPreviewUrl
-    : uploaded?.complete && uploaded.naturalWidth
-      && cropImages.some((image) => image.source === uploaded.currentSrc);
-  const cropReady = cropImages.some((image) => image.ready && (crop || customCoverReady));
+  const effect = editor?.querySelector(".preview-area img[alt=Preview]");
+  // 上传缩略图会先亮。等裁剪器绑定了新图，或效果预览与上传图一致再确认。
+  const bound = editorModel?.useCustomCover && editorModel.customCoverPreviewUrl
+    && cropModel?.isCroppieReady && cropModel.lastImageUrl === editorModel.customCoverPreviewUrl;
+  const effectMatches = () => {
+    const localReady = (image) => image?.complete && image.naturalWidth && /^(data:image\/|blob:)/.test(image.currentSrc);
+    if (!localReady(uploaded) || !localReady(effect) || !visible(effect)) return false;
+    const ratio = (image) => image.naturalWidth / image.naturalHeight;
+    if (Math.abs(ratio(uploaded) - ratio(effect)) > 0.025) return false;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 16;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) return false;
+    const pixels = (image) => {
+      context.clearRect(0, 0, 16, 16);
+      context.drawImage(image, 0, 0, 16, 16);
+      return context.getImageData(0, 0, 16, 16).data;
+    };
+    try {
+      const actual = pixels(effect);
+      const expected = pixels(uploaded);
+      return actual.reduce((sum, channel, index) => sum + Math.abs(channel - expected[index]), 0) / actual.length < 6;
+    } catch (error) {
+      if (error.name !== "SecurityError") throw error;
+      return false;
+    }
+  };
+  const cropReady = crop ? cropImages.some((image) => image.ready)
+    : Boolean((bound && cropImages.some((image) => image.ready)) || (!busy && effectMatches()));
   if (action === "confirm") {
     const button = controls.at(-1);
     if (!button || busy || !cropReady) return null;

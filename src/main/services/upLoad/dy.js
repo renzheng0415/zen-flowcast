@@ -952,7 +952,7 @@ async function setDySchedule(page, schedule) {
     const handle = await page.waitForFunction((selector, number) => {
       const options = [...document.querySelectorAll(selector)].filter((node) =>
         node.getClientRects().length && getComputedStyle(node).visibility === "visible"
-        && !node.closest('[disabled],[aria-disabled="true"]')
+        && !node.closest('[disabled],[aria-disabled="true"],[class*="-switch-time-disabled"],[class*="-scrolllist-item-disabled"]')
         && (number === undefined || Number(node.textContent.trim().match(/^\d+/)?.[0]) === number));
       return options.length === 1 ? options[0] : false;
     }, { timeout: 5000 }, selector, number).catch((error) => {
@@ -981,10 +981,47 @@ async function setDySchedule(page, schedule) {
     } finally {
       await calendar.dispose();
     }
-    await click(`${panel} [role="gridcell"][aria-label="${date}"]`, "日期");
-    await click(`${panel} [aria-label="Switch to time panel"]`, "切换时间");
-    await click(`${panel} [class*="-timepicker-list-hour"] [role="option"]`, "小时", schedule.hour);
-    await click(`${panel} [class*="-timepicker-list-minute"] [role="option"]`, "分钟", schedule.minute);
+    const targetDay = await page.waitForFunction((panel, date) => {
+      const visible = (node) => node.getClientRects().length && getComputedStyle(node).visibility === "visible";
+      const month = date.slice(0, 7).split("-").map(Number);
+      const day = Number(date.slice(-2));
+      const calendars = [...document.querySelectorAll(panel)].filter((calendar) => {
+        const monthLabel = calendar.querySelector('[class$="-datepicker-navigation-month"]');
+        const shown = monthLabel?.textContent.match(/(\d{4})\s*年\s*(\d{1,2})\s*月/);
+        return visible(calendar) && shown && Number(shown[1]) === month[0] && Number(shown[2]) === month[1];
+      });
+      if (calendars.length !== 1) return false;
+      const selectors = '[role="gridcell"],[class$="-datepicker-day"],[class*="-datepicker-day "]';
+      const cells = [...calendars[0].querySelectorAll(selectors)].filter((node) =>
+        visible(node) && !node.closest('[disabled],[aria-disabled="true"],[class*="-datepicker-day-disabled"]'));
+      const coordinate = (value) => value?.trim().match(/^(\d{4})\D+(\d{1,2})\D+(\d{1,2})\D*$/)?.slice(1).map(Number);
+      const getDate = (node) => [node.getAttribute("aria-label"), node.getAttribute("title"), node.getAttribute("data-date")]
+        .map(coordinate).find(Boolean);
+      const exact = cells.filter((node) => getDate(node)?.join("-") === [...month, day].join("-"));
+      const matching = exact.length ? exact : cells.filter((node) =>
+        !getDate(node) && /^\d{1,2}$/.test(node.textContent.trim()) && Number(node.textContent.trim()) === day);
+      return matching.length === 1 ? matching[0] : false;
+    }, { timeout: 5000 }, panel, date).catch((error) => {
+      if (error.name === "TimeoutError") throw new Error(`无法确认抖音预约日期控件 ${date}，已停止提交`);
+      throw error;
+    });
+    try {
+      const dayLabel = await targetDay.evaluate((cell) => ({
+        role: cell.getAttribute("role"),
+        dateLabel: cell.getAttribute("aria-label"),
+        title: cell.getAttribute("title"),
+        day: cell.textContent.trim(),
+      }));
+      console.log(`[dy] 已定位预约日期 ${date}`, dayLabel);
+      await targetDay.asElement().click();
+    } finally {
+      await targetDay.dispose();
+    }
+    await click(`${panel} :is([aria-label="Switch to time panel"],[class$="-datepicker-switch-time"],[class*="-datepicker-switch-time "])`, "切换时间");
+    for (const [unit, value, label] of [["hour", schedule.hour, "小时"], ["minute", schedule.minute, "分钟"]]) {
+      const column = `${panel} [class*="-timepicker-list-${unit}"]`;
+      await click(`${column} :is(li,[role="option"])`, label, value);
+    }
   } else {
     // 兼容允许键入的表单版本。Puppeteer 需要分别按下和释放修饰键。
     const editable = await page.$eval(input, (node) => !node.readOnly);
