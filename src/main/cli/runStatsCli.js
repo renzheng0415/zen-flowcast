@@ -7,7 +7,8 @@
 
 import { collectAccount } from "../services/dataStats/collector.js";
 import store from "../services/dataStats/store.js";
-import { resolveTaskPartition } from "../services/accountLookup.js";
+import { findAccountRecordFlexible, resolveTaskPartition } from "../services/accountLookup.js";
+import { legacyPhoneGroup } from "../../shared/accountIdentity.js";
 
 const normalizeTitle = (s) =>
   String(s || "").replace(/[\u200B-\u200D\uFEFF]/g, "").trim();
@@ -20,14 +21,18 @@ export async function runStatsCli({ action, platform, phone, title }) {
   // 与登录窗口同一套 partition 规则：优先按账号记录的 accountKey（新分组模型），
   // 未命中记录时回退历史「phone "-" 前缀」，否则带 "-" 的账号读不到登录态
   const partition = resolveTaskPartition({ phone, pt: platform });
+  const accountRecord = findAccountRecordFlexible({ phone, pt: platform });
+  const statsGroup = String(
+    (accountRecord && accountRecord.group) || legacyPhoneGroup(phone) || phone || ""
+  ).trim();
 
   if (action === "sync") {
     const startedAt = Date.now();
     try {
       const data = await collectAccount({ partition, platform });
-      store.mergeDaily(phone, platform, data.overview, data.fansHistory);
-      store.mergeWorks(phone, platform, data.works);
-      store.writeMeta(phone, platform, {
+      store.mergeDaily(statsGroup, platform, data.overview, data.fansHistory);
+      store.mergeWorks(statsGroup, platform, data.works);
+      store.writeMeta(statsGroup, platform, {
         lastCollectAt: Date.now(),
         lastError: "",
         workCount: data.works.length,
@@ -56,8 +61,10 @@ export async function runStatsCli({ action, platform, phone, title }) {
       });
       return 0;
     } catch (err) {
-      const message = (err && err.message) || String(err);
-      store.writeMeta(phone, platform, {
+      const rawMessage = (err && err.message) || String(err);
+      const notLoggedIn = err?.code === "NOT_LOGGED_IN" || /^NOT_LOGGED_IN:/.test(rawMessage);
+      const message = rawMessage.replace(/^NOT_LOGGED_IN:\s*/, "");
+      store.writeMeta(statsGroup, platform, {
         lastCollectAt: Date.now(),
         lastError: message,
       });
@@ -67,13 +74,20 @@ export async function runStatsCli({ action, platform, phone, title }) {
         cancelled: false,
         results: [{ group: phone, platform, success: false, error: message }],
       });
-      print({ success: false, action: "sync", group: phone, platform, error: message });
-      return 1;
+      print({
+        success: false,
+        action: "sync",
+        group: phone,
+        platform,
+        ...(notLoggedIn ? { outcome: "needs_manual_verification" } : {}),
+        error: message,
+      });
+      return notLoggedIn ? 5 : 1;
     }
   }
 
   if (action === "get") {
-    const acc = store.readAccount(phone, platform);
+    const acc = store.readAccount(statsGroup, platform);
     const dates = Object.keys(acc.daily || {}).sort();
     const latestDate = dates.length ? dates[dates.length - 1] : null;
     const latest = latestDate ? acc.daily[latestDate] : null;
@@ -94,7 +108,7 @@ export async function runStatsCli({ action, platform, phone, title }) {
   }
 
   if (action === "work") {
-    const { works } = store.readAccount(phone, platform);
+    const { works } = store.readAccount(statsGroup, platform);
     const hit = (works || []).find(
       (w) => normalizeTitle(w.title) === normalizeTitle(title)
     );

@@ -28,25 +28,124 @@ function safeSeg(name) {
   return String(name || "未命名").replace(/[\\/:*?"<>|]/g, "_");
 }
 
+function readJsonSafe(file, fallback) {
+  try {
+    if (!fs.existsSync(file)) return fallback;
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function writeJsonAtomic(file, data) {
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
+  fs.renameSync(tmp, file);
+}
+
+function mergeStatsPlatformDir(fromDir, toDir, backupDir) {
+  const fromWorksRaw = readJsonSafe(path.join(fromDir, "works.json"), null);
+  const toWorksRaw = readJsonSafe(path.join(toDir, "works.json"), null);
+  if (fromWorksRaw && Array.isArray(fromWorksRaw.works)) {
+    const targetWorks = toWorksRaw && Array.isArray(toWorksRaw.works) ? [...toWorksRaw.works] : [];
+    const byId = new Map(targetWorks.filter((w) => w && w.workId).map((w) => [w.workId, w]));
+    for (const incoming of fromWorksRaw.works) {
+      if (!incoming || !incoming.workId) continue;
+      const existing = byId.get(incoming.workId);
+      if (!existing) {
+        const copy = { ...incoming };
+        targetWorks.push(copy);
+        byId.set(copy.workId, copy);
+        continue;
+      }
+      const newer = (incoming.updatedAt || 0) > (existing.updatedAt || 0) ? incoming : existing;
+      const older = newer === incoming ? existing : incoming;
+      const merged = {
+        ...older,
+        ...newer,
+        baselineStats: existing.baselineStats || incoming.baselineStats || null,
+        closedStats: existing.closedStats || incoming.closedStats || null,
+        closedAt: existing.closedAt || incoming.closedAt || null,
+        firstSeenAt: existing.firstSeenAt && incoming.firstSeenAt
+          ? Math.min(existing.firstSeenAt, incoming.firstSeenAt)
+          : (existing.firstSeenAt || incoming.firstSeenAt || null),
+      };
+      Object.assign(existing, merged);
+    }
+    targetWorks.sort((a, b) => (b.publishTime || 0) - (a.publishTime || 0));
+    writeJsonAtomic(path.join(toDir, "works.json"), { ...(toWorksRaw || {}), works: targetWorks });
+  }
+
+  const fromDaily = readJsonSafe(path.join(fromDir, "daily.json"), null);
+  const toDaily = readJsonSafe(path.join(toDir, "daily.json"), {});
+  if (fromDaily && typeof fromDaily === "object" && !Array.isArray(fromDaily)) {
+    const mergedDaily = { ...(toDaily && typeof toDaily === "object" ? toDaily : {}) };
+    for (const [dateKey, daySnap] of Object.entries(fromDaily)) {
+      if (!daySnap || typeof daySnap !== "object") continue;
+      mergedDaily[dateKey] = { ...daySnap, ...(mergedDaily[dateKey] || {}) };
+    }
+    writeJsonAtomic(path.join(toDir, "daily.json"), mergedDaily);
+  }
+
+  const fromMeta = readJsonSafe(path.join(fromDir, "meta.json"), null);
+  const toMeta = readJsonSafe(path.join(toDir, "meta.json"), null);
+  if (fromMeta && typeof fromMeta === "object") {
+    const mergedWorksCount = readJsonSafe(path.join(toDir, "works.json"), { works: [] }).works.length;
+    const fromOk = fromMeta && !fromMeta.lastError && Number.isFinite(Number(fromMeta.lastCollectAt))
+      ? Number(fromMeta.lastCollectAt) : 0;
+    const toOk = toMeta && !toMeta.lastError && Number.isFinite(Number(toMeta.lastCollectAt))
+      ? Number(toMeta.lastCollectAt) : 0;
+    const baseMeta = !toMeta ? fromMeta : (fromOk > toOk ? { ...toMeta, ...fromMeta } : { ...fromMeta, ...toMeta });
+    writeJsonAtomic(path.join(toDir, "meta.json"), {
+      ...baseMeta,
+      workCount: Math.max(mergedWorksCount, Number(baseMeta.workCount) || 0),
+    });
+  }
+
+  fs.mkdirSync(backupDir, { recursive: true });
+  const backupTarget = path.join(backupDir, `${path.basename(path.dirname(fromDir))}__${path.basename(fromDir)}_${Date.now()}`);
+  fs.renameSync(fromDir, backupTarget);
+}
+
 /**
  * 数据统计目录按分组名归并（历史目录键是 phone 全值）。
- * 只在目标目录不存在时改名，避免覆盖；失败静默（不影响账号迁移主流程）。
+ * 目标目录或平台子目录已存在时合并作品/日快照/元数据并保留源备份。
  */
 function migrateStatsGroupDirs() {
   try {
     if (!app || typeof app.getPath !== "function") return 0;
     const baseDir = path.join(app.getPath("userData"), "data-stats");
     if (!fs.existsSync(baseDir)) return 0;
+    const backupDir = path.join(baseDir, ".migrated-backup");
     let renamed = 0;
     for (const name of fs.readdirSync(baseDir)) {
-      if (!name.includes("-")) continue;
+      if (name.startsWith(".") || !name.includes("-")) continue;
       const prefix = safeSeg(name.split("-")[0]);
       if (!prefix || prefix === name) continue;
       const from = path.join(baseDir, name);
       const to = path.join(baseDir, prefix);
-      if (!fs.statSync(from).isDirectory() || fs.existsSync(to)) continue;
-      fs.renameSync(from, to);
-      renamed += 1;
+      if (!fs.statSync(from).isDirectory()) continue;
+      if (!fs.existsSync(to)) {
+        fs.renameSync(from, to);
+        renamed += 1;
+        continue;
+      }
+      if (fs.statSync(to).isDirectory()) {
+        let movedChild = false;
+        for (const sub of fs.readdirSync(from)) {
+          const subFrom = path.join(from, sub);
+          const subTo = path.join(to, sub);
+          if (!fs.existsSync(subTo)) {
+            fs.renameSync(subFrom, subTo);
+            movedChild = true;
+          } else if (fs.statSync(subFrom).isDirectory() && fs.statSync(subTo).isDirectory()) {
+            mergeStatsPlatformDir(subFrom, subTo, backupDir);
+            movedChild = true;
+          }
+        }
+        if (fs.readdirSync(from).length === 0) fs.rmdirSync(from);
+        if (movedChild) renamed += 1;
+      }
     }
     if (renamed > 0) {
       console.log(`[account-migration] 数据统计目录已按分组名归并 ${renamed} 个`);

@@ -117,21 +117,32 @@ const ADAPTERS = {
     const now = Date.now() + 8 * 3600e3;
     return (Math.floor(now / ${DAY_MS}) * ${DAY_MS} - 8 * 3600e3 - ago * ${DAY_MS}) / 1000;
   };
-  // 1) 粉丝趋势：一次拉 365 天（视频号支持历史回溯）
-  const fans = await __post("/cgi-bin/mmfinderassistant-bin/statistic/fans_trend", {
-    startTs: String(dayStart(365)), endTs: String(dayStart(0)),
-    interval: 3, timestamp: String(Date.now()),
-    _log_finder_uin: "", _log_finder_id: "", rawKeyBuff: "",
-    pluginSessionId: null, scene: 7, reqScene: 7,
-  });
-  if (fans.json.errCode !== 0) throw new Error("fans_trend: " + (fans.json.errMsg || fans.json.errCode));
-  const totals = (fans.json.data && fans.json.data.total) || [];
-  if (totals.length) {
-    out.overview.fans = totals[totals.length - 1];
-    out.fansHistory = totals.map((v, i) => {
-      const d = new Date((dayStart(365) + i * 86400) * 1000 + 8 * 3600e3);
-      return { date: d.toISOString().slice(0, 10), value: __num(v) };
+  const __authCodes = [300330, 300333, 300334, 300342];
+  // 1) 粉丝趋势：一次拉 365 天（视频号支持历史回溯）；非鉴权错误仅降级告警，不阻断下方 post_list
+  try {
+    const fans = await __post("/cgi-bin/mmfinderassistant-bin/statistic/fans_trend", {
+      startTs: String(dayStart(365)), endTs: String(dayStart(0)),
+      interval: 3, timestamp: String(Date.now()),
+      _log_finder_uin: "", _log_finder_id: "", rawKeyBuff: "",
+      pluginSessionId: null, scene: 7, reqScene: 7,
     });
+    if (fans.json.errCode !== 0) {
+      if (__authCodes.includes(Number(fans.json.errCode))) {
+        throw new Error("NOT_LOGGED_IN: 视频号会话已失效（errCode=" + fans.json.errCode + "），请重新扫码登录");
+      }
+      throw new Error("fans_trend: " + (fans.json.errMsg || fans.json.errCode));
+    }
+    const totals = (fans.json.data && fans.json.data.total) || [];
+    if (totals.length) {
+      out.overview.fans = totals[totals.length - 1];
+      out.fansHistory = totals.map((v, i) => {
+        const d = new Date((dayStart(365) + i * 86400) * 1000 + 8 * 3600e3);
+        return { date: d.toISOString().slice(0, 10), value: __num(v) };
+      });
+    }
+  } catch (e) {
+    if (e && String(e.message || "").indexOf("NOT_LOGGED_IN:") === 0) throw e;
+    console.warn("[dataStats] fans_trend 暂不可用，继续采集作品列表:", (e && e.message) || e);
   }
   // 2) 视频列表（游标分页 rawKeyBuff ← lastBuff）
   let rawKeyBuff = "", guard = 0, paginationComplete = false;
@@ -144,7 +155,12 @@ const ADAPTERS = {
       pluginSessionId: null, scene: 7, reqScene: 7,
     });
     const j = r.json;
-    if (j.errCode !== 0) throw new Error("post_list: " + (j.errMsg || j.errCode));
+    if (j.errCode !== 0) {
+      if (__authCodes.includes(Number(j.errCode))) {
+        throw new Error("NOT_LOGGED_IN: 视频号会话已失效（errCode=" + j.errCode + "），请重新扫码登录");
+      }
+      throw new Error("post_list: " + (j.errMsg || j.errCode));
+    }
     const data = j.data || {};
     for (const v of data.list || []) {
       const d = v.desc || {};

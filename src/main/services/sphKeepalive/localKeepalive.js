@@ -1,11 +1,89 @@
 import { createHash } from 'node:crypto';
-import { Notification } from 'electron';
+import { BrowserWindow, Notification, session } from 'electron';
 import { buildAccountPartitionOf } from '../../../shared/accountIdentity.js';
 import { computeSessionHealth, formatWebhookPayload } from '../../../shared/keepaliveConfig.js';
+import ptConfig from '../../config/ptConfig.js';
 import { listAllAccountRecords } from '../accountLookup.js';
+import { applyAccountProxyToSession } from '../proxyConfig.js';
 import { hasActivePublishTasks } from '../puppeteerFile.js';
 import { probeSphSession } from '../sphAuthProbe.js';
 import { readStatus, saveStatus } from './store.js';
+
+const BROWSER_HEARTBEAT_INTERVAL_MS = 3.5 * 3600 * 1000;
+const BROWSER_HEARTBEAT_LOAD_TIMEOUT_MS = 15000;
+const BROWSER_HEARTBEAT_SETTLE_MS = 5000;
+const BROWSER_HEARTBEAT_TOTAL_TIMEOUT_MS = 22000;
+
+async function refreshSphPlatformHeartbeat(partition) {
+  let win = null;
+  let hardTimer = null;
+  let loadTimer = null;
+  let settleTimer = null;
+  let cancelled = false;
+  const destroyWin = () => {
+    if (win && !win.isDestroyed()) {
+      try { win.destroy(); } catch (_) {}
+    }
+    win = null;
+  };
+  const run = async () => {
+    const ses = session.fromPartition(partition);
+    await applyAccountProxyToSession({ electronSession: ses, partition, pt: '视频号' }).catch(() => {});
+    if (cancelled || hasActivePublishTasks()) return false;
+    win = new BrowserWindow({
+      show: false,
+      width: 1280,
+      height: 800,
+      webPreferences: { partition, backgroundThrottling: false, contextIsolation: true, nodeIntegration: false },
+    });
+    if (cancelled) return false;
+    const ua = ptConfig?.['视频号']?.useragent;
+    if (ua) win.webContents.setUserAgent(ua);
+    try {
+      await Promise.race([
+        win.loadURL('https://channels.weixin.qq.com/platform'),
+        new Promise((_, reject) => {
+          loadTimer = setTimeout(() => reject(new Error('load_timeout')), BROWSER_HEARTBEAT_LOAD_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      if (loadTimer) { clearTimeout(loadTimer); loadTimer = null; }
+    }
+    if (cancelled || hasActivePublishTasks() || !win || win.isDestroyed()) return false;
+    const currentUrl = win.webContents.getURL();
+    if (!currentUrl || /\/login|qrcode/i.test(currentUrl)) return false;
+    await new Promise((resolve) => {
+      settleTimer = setTimeout(resolve, BROWSER_HEARTBEAT_SETTLE_MS);
+    });
+    settleTimer = null;
+    if (cancelled || hasActivePublishTasks()) return false;
+    await ses.cookies.flushStore().catch(() => {});
+    try {
+      await Promise.resolve(ses.flushStorageData());
+    } catch (_) {}
+    return !cancelled;
+  };
+  try {
+    return await Promise.race([
+      run(),
+      new Promise((resolve) => {
+        hardTimer = setTimeout(() => {
+          cancelled = true;
+          destroyWin();
+          resolve(false);
+        }, BROWSER_HEARTBEAT_TOTAL_TIMEOUT_MS);
+      }),
+    ]);
+  } catch (_) {
+    return false;
+  } finally {
+    cancelled = true;
+    if (hardTimer) { clearTimeout(hardTimer); hardTimer = null; }
+    if (loadTimer) { clearTimeout(loadTimer); loadTimer = null; }
+    if (settleTimer) { clearTimeout(settleTimer); settleTimer = null; }
+    destroyWin();
+  }
+}
 
 export async function sendWebhook(config, title, body) {
   const target = new URL(config.webhookUrl);
@@ -61,6 +139,10 @@ async function check(config) {
           state.notification = null;
         }
         state.lastOkAt = state.lastCheckAt;
+        if (!hasActivePublishTasks() &&
+            (!state.lastBrowserRefreshAt || state.lastCheckAt - state.lastBrowserRefreshAt >= BROWSER_HEARTBEAT_INTERVAL_MS)) {
+          if (await refreshSphPlatformHeartbeat(partition)) state.lastBrowserRefreshAt = Date.now();
+        }
       }
       state.loggedIn = probe.loggedIn;
     }

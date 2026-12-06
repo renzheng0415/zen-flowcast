@@ -162,10 +162,11 @@ assert.strictEqual(getCookieExpireMs({ expirationDate: 1000 }), 1000_000);
 
 /* 12) 视频号鉴权探测：errCode 判定 */
 assert.ok(SPH_AUTH_PROBE.url.endsWith("/auth/auth_data"));
-assert.deepStrictEqual(SPH_AUTH_PROBE.invalidErrCodes, [300330, 300334, 300342]);
+assert.deepStrictEqual(SPH_AUTH_PROBE.invalidErrCodes, [300330, 300333, 300334, 300342]);
 
-// 实测：300330 = 凭据无效；300334 = 会话被服务端作废（两者都会跳登录页）
+// 实测：300330 = 凭据无效；300333/300334 = 会话被服务端作废（均会跳登录页）
 assert.strictEqual(isSphSessionInvalid({ errCode: 300330 }), true);
+assert.strictEqual(isSphSessionInvalid({ errCode: 300333 }), true);
 assert.strictEqual(isSphSessionInvalid({ errCode: 300334 }), true);
 assert.strictEqual(isSphSessionInvalid({ errCode: 300342 }), true);
 assert.strictEqual(isSphSessionInvalid({ errcode: 300334 }), true);

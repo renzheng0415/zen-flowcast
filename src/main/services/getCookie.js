@@ -33,11 +33,15 @@ function spawnAccountsCliJson(outFile) {
     const devEntry = process.defaultApp ? [path.resolve(process.argv[1])] : [];
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
+    const linuxSandboxArgs =
+      process.platform === "linux"
+        ? ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"]
+        : [];
     let child;
     try {
       child = spawn(
         process.execPath,
-        [...devEntry, "cli", "accounts", "--json", "--out", outFile],
+        [...linuxSandboxArgs, ...devEntry, "cli", "accounts", "--json", "--out", outFile],
         { env, windowsHide: true }
       );
     } catch (e) {

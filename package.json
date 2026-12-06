@@ -24,7 +24,7 @@
     "build:linux:local": "yarn rm:build && yarn build:dir && electron-builder --linux AppImage tar.gz --x64",
     "build:all": "yarn rm:build && yarn build:ico && yarn build:dir && electron-builder --win nsis:x64 --mac dmg:x64 dmg:arm64 --linux AppImage:x64 tar.gz:x64",
     "dep:upgrade": "yarn upgrade-interactive --latest",
-    "postinstall": "electron-builder install-app-deps",
+    "postinstall": "vue-demi-fix && electron-builder install-app-deps",
     "xz": "node .electron-vue/dev-download-server.js",
     "test:dev-download-server": "node scripts/test-dev-download-server.js",
     "test:telemetry-preference": "node scripts/test-telemetry-preference.js",
