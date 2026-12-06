@@ -944,7 +944,11 @@ async function setDySchedule(page, schedule) {
   const count = await page.$$eval(selector, (nodes) => nodes.filter((node) => node.getClientRects().length && !node.disabled && !node.readOnly).length);
   if (count !== 1) throw new Error("抖音预约时间需在创作者后台手动填写");
   await page.click(selector);
-  await page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
+  // puppeteer 的 press() 不支持 "Control+A" 之类的组合串（会抛 Unknown key），必须分步按住修饰键
+  const selectAllModifier = process.platform === "darwin" ? "Meta" : "Control";
+  await page.keyboard.down(selectAllModifier);
+  await page.keyboard.press("a");
+  await page.keyboard.up(selectAllModifier);
   await page.keyboard.type(schedule.formatted);
   await page.keyboard.press("Tab");
   const read = await page.$eval(selector, (node) => node.value);
