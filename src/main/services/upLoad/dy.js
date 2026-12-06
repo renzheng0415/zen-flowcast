@@ -326,14 +326,34 @@ async function selectDyCreativeStatementWithRetry(page, data, maxMs = 60000) {
   throw lastErr || new Error("抖音自主声明选择失败");
 }
 
-async function clickDyPublish(page, isDraftMode) {
+async function clickDyPublish(page, isDraftMode, platformScheduled) {
   const submitSelector = isDraftMode
     ? "#popover-tip-container+button"
     : "#popover-tip-container";
   const submitBtn = await page.waitForSelector(submitSelector, {
     timeout: WAIT_SELECTOR_APPEAR_MS,
   });
-  await submitBtn.click({ delay: 200 });
+  if (platformScheduled) {
+    // 打开预约面板可能横向滚动表单。还原滚动后核对实际点击点，避开遮挡按钮的侧栏。
+    const point = await submitBtn.evaluate((button) => {
+      for (let parent = button.parentElement; parent; parent = parent.parentElement) {
+        if (parent.scrollLeft) parent.scrollLeft = 0;
+      }
+      button.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+      const rect = button.getBoundingClientRect();
+      const y = rect.top + rect.height / 2;
+      for (const fraction of [0.5, 0.75, 0.25]) {
+        const x = rect.left + rect.width * fraction;
+        const target = document.elementFromPoint(x, y);
+        if (target && button.contains(target) && !target.closest('[disabled],[aria-disabled="true"]')) return { x, y };
+      }
+      return null;
+    });
+    if (!point) throw new Error("抖音预约发布按钮被遮挡或不可点击，已停止提交");
+    await page.mouse.click(point.x, point.y, { delay: 200 });
+  } else {
+    await submitBtn.click({ delay: 200 });
+  }
   console.log(
     isDraftMode
       ? "[dy] 已点击存草稿按钮 (#popover-tip-container+button)"
@@ -1269,7 +1289,7 @@ export default async function (page, data, window, event) {
 
     if (data.platformSchedule) await setDySchedule(page, data.platformSchedule);
     const urlBefore = readPageUrl(page);
-    await clickDyPublish(page, isDraftMode);
+    await clickDyPublish(page, isDraftMode, Boolean(data.platformSchedule));
     // 抖音网页端没有草稿箱：点击成功 ≠ 草稿已留底，回执必须如实标注（P1-4）
     console.log(
       isDraftMode
