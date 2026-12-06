@@ -2,7 +2,7 @@ const descriptionSelector = ".post-desc-box .input-editor";
 const shortTitleSelector = 'input[placeholder="填写短标题有机会获得更多流量"]';
 
 export function coverApplied(before, after, horizontal) {
-  return Boolean(after && !after.busy && !after.confirmCount
+  return Boolean(after && !after.busy && !after.crop && !after.confirmCount
     && (!after.editor || after.dialogClasses.join("|") === before.dialogClasses.join("|"))
     && after.images.some((image) => image.ready && /^https?:\/\//.test(image.source)
       && !before.images.some((original) => original.source === image.source)
@@ -15,7 +15,7 @@ export function coverStageChanged(previous, current) {
   const currentSize = previewSize(current);
   return Boolean(current.confirmCount && !current.busy
     && (current.dialogClasses.join("|") !== previous.dialogClasses.join("|")
-      || (previous.crop && !current.crop) || (currentSize && currentSize !== previewSize(previous))));
+      || previous.crop !== current.crop || (currentSize && currentSize !== previewSize(previous))));
 }
 
 function readCover({ horizontal, action }) {
@@ -25,8 +25,8 @@ function readCover({ horizontal, action }) {
     && (typeof node.checkVisibility !== "function" || node.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true }));
   const horizontalWrappers = ".horizon-img-wrap,.horizontal-cover-wrap,.share-cover-wrap";
   const imageSelector = horizontal
-    ? ".horizon-img-wrap img,.cover-img-horizontal,.horizontal-cover-wrap img,.share-cover-wrap img"
-    : ".vertical-cover-wrap img,.vertical-img-wrap img,.cover-img-vertical,.cover-preview-wrap img";
+    ? ".horizon-img-wrap img,.horizontal-cover-wrap img,.share-cover-wrap img"
+    : ".vertical-img-wrap img.vertical-img-size,.vertical-cover-wrap img.cover-img-vertical";
   const dialogs = [...root.querySelectorAll(".edit-cover-dialog,.weui-desktop-dialog,[role=dialog]")].filter(visible);
   const editor = dialogs.find((node) => node.matches(".edit-cover-dialog"))
     || dialogs.find((node) => node.textContent.includes("编辑封面"));
@@ -45,8 +45,8 @@ function readCover({ horizontal, action }) {
     }
     return false;
   }
-  const input = (editor || root).querySelector('.single-cover-uploader-wrap input[type=file], input[type=file][accept*="image"]');
-  if (action === "input") return editor && input;
+  const input = editor?.querySelector('.single-cover-uploader-wrap input[type=file], input[type=file][accept*="image"]');
+  if (action === "input") return input || null;
   const imageState = (images) => images.map((image) => ({
     source: image.currentSrc || image.getAttribute("src"),
     ready: image.complete && image.naturalWidth > 0,
@@ -54,27 +54,43 @@ function readCover({ horizontal, action }) {
     height: image.naturalHeight,
   })).filter((image) => image.source);
   const crop = [...dialogs].reverse().find((dialog) => dialog !== editor
-    && (editor?.contains(dialog) || dialog.querySelector("canvas,[class*=cropper]")));
+    && dialog.querySelector(".cover-croppie") && (dialog.innerText || "").includes("裁剪封面图"));
   const active = crop || editor;
   const controls = active ? [...active.querySelectorAll("button,.weui-desktop-btn,[role=button]")].filter((button) =>
     visible(button) && !button.disabled && button.getAttribute("aria-disabled") !== "true"
     && /^(确认|确定|完成)$/.test((button.innerText || "").trim())) : [];
+  const editorModel = editor?.closest(".edit-cover-dialog-container")?.__vue__;
+  const busy = Boolean((!crop && (editorModel?.isCroppieLoading || editorModel?.isSettingCover))
+    || (active && [...active.querySelectorAll(
+      '[aria-busy="true"],.weui-desktop-loading,[class*="uploading"],.setting-cover-mask'
+    )].some(visible)));
+  const cropImages = active ? imageState([...active.querySelectorAll(".cover-croppie img.cr-image")].filter(visible)) : [];
+  const cropModel = editorModel?.$refs?.cropRef;
+  const uploaded = editor?.querySelector(".single-cover-uploader-wrap .finish-wrap img");
+  // 上传区缩略图先于裁剪器就绪。等裁剪器完成当前自定义封面的绑定，避免确认到视频默认帧。
+  const customCoverReady = cropModel
+    ? editorModel.useCustomCover && editorModel.customCoverPreviewUrl
+      && cropModel.isCroppieReady && cropModel.lastImageUrl === editorModel.customCoverPreviewUrl
+    : uploaded?.complete && uploaded.naturalWidth
+      && cropImages.some((image) => image.source === uploaded.currentSrc);
+  const cropReady = cropImages.some((image) => image.ready && (crop || customCoverReady));
   if (action === "confirm") {
     const button = controls.at(-1);
-    if (!button) return null;
+    if (!button || busy || !cropReady) return null;
     button.scrollIntoView({ block: "center", inline: "center" });
     const rect = button.getBoundingClientRect();
     return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
   }
   return {
     editor: Boolean(editor),
-    crop: Boolean(crop || editor?.querySelector("canvas,[class*=cropper]")),
-    busy: Boolean(active && [...active.querySelectorAll('[aria-busy="true"],.weui-desktop-loading,[class*="uploading"]')].some(visible)),
+    crop: Boolean(crop),
+    busy,
+    cropReady,
     confirmCount: controls.length,
     dialogClasses: dialogs.map((node) => String(node.className)),
-    preview: editor ? imageState([...editor.querySelectorAll("img")].filter(visible)) : [],
+    preview: cropImages.map(({ ready, width, height }) => ({ ready, width, height })),
     images: imageState([...root.querySelectorAll(imageSelector)].filter((node) =>
-      visible(node) && node.tagName === "IMG" && !dialogs.some((dialog) => dialog.contains(node))
+      visible(node) && !dialogs.some((dialog) => dialog.contains(node))
       && (horizontal || !node.closest(horizontalWrappers)))),
   };
 }
@@ -109,34 +125,30 @@ export async function setSphCover(page, normalizedPath, horizontal) {
   const read = (action) => page.evaluate(readCover, { horizontal, action });
   const before = await read();
   if (!before || !await read("open")) throw new Error(`未找到视频号${label}编辑入口`);
-  const ready = await waitForState(page, read, (state) => state.editor, 12000);
-  if (!ready) throw new Error(`视频号${label}编辑框未打开`);
-  const handle = await page.evaluateHandle(readCover, { horizontal, action: "input" });
+  const handle = await page.waitForFunction(readCover, { timeout: 12000 }, { horizontal, action: "input" });
   try {
-    const input = handle.asElement();
-    if (!input) throw new Error(`未找到视频号${label}上传按钮`);
-    await input.uploadFile(normalizedPath);
+    await handle.asElement().uploadFile(normalizedPath);
   } finally {
     await handle.dispose();
   }
-  let stage = await waitForState(page, read, (state) => state.confirmCount && !state.busy
-    && (state.preview.some((image) => image.ready && !ready.preview.some((prior) => prior.source === image.source))
-      || (state.crop && !ready.crop)), 24000);
-  if (!stage) throw new Error(`视频号${label}上传预览未就绪`);
+  const canConfirm = (state) => state.confirmCount && state.cropReady && !state.busy;
+  let stage = await waitForState(page, read, canConfirm, 24000);
+  if (!stage) throw new Error(`视频号${label}自定义封面裁剪预览未就绪`);
   const completed = (state) => coverApplied(before, state, horizontal);
   for (let confirmation = 0; confirmation < 3; confirmation += 1) {
-    const point = await read("confirm");
+    const point = await waitForState(page, () => read("confirm"), Boolean, 5000);
     if (!point) break;
     await page.mouse.click(point.x, point.y);
     const next = await waitForState(page, read,
-      (state) => completed(state) || coverStageChanged(stage, state), 18000);
+      (state) => completed(state) || (canConfirm(state) && coverStageChanged(stage, state)), 24000);
     if (!next) break;
     if (completed(next)) return;
     stage = next;
   }
   if (await waitForState(page, read, completed, 20000)) return;
   const observed = await read();
-  throw new Error(`视频号${label}未确认更新（确认按钮 ${observed?.confirmCount ?? 0}，可读封面 ${observed?.images.length ?? 0}）`);
+  const sizes = observed?.images.map((image) => image.ready ? `${image.width}×${image.height}` : "加载中");
+  throw new Error(`视频号${label}未确认更新（确认按钮 ${observed?.confirmCount ?? 0}，槽位图片 ${sizes?.join("、") || "未读取"}）`);
 }
 
 function replaceField({ selector, value, plainInput }) {

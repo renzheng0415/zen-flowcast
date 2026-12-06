@@ -930,29 +930,85 @@ async function verifyDyDescriptionBeforePublish(page, text, data) {
 }
 
 async function setDySchedule(page, schedule) {
-  const selected = await page.evaluate(() => {
+  const readScheduledRadio = (click) => {
     const labels = [...document.querySelectorAll('label,[role="radio"]')].filter((node) =>
       node.getClientRects().length && node.textContent.trim().replace(/\s/g, "") === "定时发布"
     );
-    if (labels.length !== 1 || labels[0].getAttribute("aria-disabled") === "true") return false;
-    if (!labels[0].querySelector('input[type="radio"]')?.checked && labels[0].getAttribute("aria-checked") !== "true") labels[0].click();
-    return true;
+    if (labels.length !== 1) return false;
+    const label = labels[0];
+    const radio = label.querySelector('input[type="radio"]');
+    if (radio?.disabled || label.getAttribute("aria-disabled") === "true") return false;
+    if (radio?.checked || label.getAttribute("aria-checked") === "true") return true;
+    if (click) label.click();
+    return click;
+  };
+  if (!await page.evaluate(readScheduledRadio, true)) throw new Error("无法确认抖音定时发布选项");
+
+  const input = 'input[placeholder="日期和时间"]';
+  const panel = '[class$="-datepicker-month-grid"][x-type="dateTime"]';
+  const nav = `${panel} [class$="-datepicker-navigation-month"]`;
+  const date = schedule.formatted.slice(0, 10);
+  const click = async (selector, label, number) => {
+    const handle = await page.waitForFunction((selector, number) => {
+      const options = [...document.querySelectorAll(selector)].filter((node) =>
+        node.getClientRects().length && getComputedStyle(node).visibility === "visible"
+        && !node.closest('[disabled],[aria-disabled="true"]')
+        && (number === undefined || Number(node.textContent.trim().match(/^\d+/)?.[0]) === number));
+      return options.length === 1 ? options[0] : false;
+    }, { timeout: 5000 }, selector, number).catch((error) => {
+      if (error.name === "TimeoutError") throw new Error(`无法确认抖音预约${label}控件，已停止提交`);
+      throw error;
+    });
+    try {
+      await handle.asElement().click();
+    } finally {
+      await handle.dispose();
+    }
+  };
+
+  await click(input, "时间输入");
+  const calendar = await page.waitForSelector(nav, { visible: true, timeout: 5000 }).catch((error) => {
+    if (error.name === "TimeoutError") return null;
+    throw error;
   });
-  if (!selected) throw new Error("无法确认抖音定时发布选项");
-  const selector = 'input[placeholder="日期和时间"]';
-  await page.waitForSelector(selector, { visible: true, timeout: 5000 });
-  const count = await page.$$eval(selector, (nodes) => nodes.filter((node) => node.getClientRects().length && !node.disabled && !node.readOnly).length);
-  if (count !== 1) throw new Error("抖音预约时间需在创作者后台手动填写");
-  await page.click(selector);
-  // puppeteer 的 press() 不支持 "Control+A" 之类的组合串（会抛 Unknown key），必须分步按住修饰键
-  const selectAllModifier = process.platform === "darwin" ? "Meta" : "Control";
-  await page.keyboard.down(selectAllModifier);
-  await page.keyboard.press("a");
-  await page.keyboard.up(selectAllModifier);
-  await page.keyboard.type(schedule.formatted);
-  await page.keyboard.press("Tab");
-  const read = await page.$eval(selector, (node) => node.value);
-  if (read.trim().slice(0, 16) !== schedule.formatted) throw new Error("抖音预约时间回读不一致，已停止提交");
+  if (calendar) {
+    try {
+      const shown = await calendar.evaluate((node) => node.textContent.match(/(\d{4})\s*年\s*(\d{1,2})\s*月/)?.slice(1));
+      if (!shown) throw new Error("无法读取抖音预约日历月份，已停止提交");
+      const step = (schedule.year - Number(shown[0])) * 12 + schedule.month - Number(shown[1]);
+      if (Math.abs(step) > 1) throw new Error("抖音预约日历月份超出范围，已停止提交");
+      if (step) await click(`${panel} [aria-label="${step > 0 ? "Next" : "Previous"} month"]`, "切换月份");
+    } finally {
+      await calendar.dispose();
+    }
+    await click(`${panel} [role="gridcell"][aria-label="${date}"]`, "日期");
+    await click(`${panel} [aria-label="Switch to time panel"]`, "切换时间");
+    await click(`${panel} [class*="-timepicker-list-hour"] [role="option"]`, "小时", schedule.hour);
+    await click(`${panel} [class*="-timepicker-list-minute"] [role="option"]`, "分钟", schedule.minute);
+  } else {
+    // 兼容允许键入的表单版本。Puppeteer 需要分别按下和释放修饰键。
+    const editable = await page.$eval(input, (node) => !node.readOnly);
+    if (!editable) throw new Error("无法确认抖音预约日历，已停止提交");
+    const modifier = process.platform === "darwin" ? "Meta" : "Control";
+    await page.keyboard.down(modifier);
+    try {
+      await page.keyboard.press("a");
+    } finally {
+      await page.keyboard.up(modifier);
+    }
+    await page.keyboard.type(schedule.formatted);
+    await page.keyboard.press("Tab");
+  }
+
+  // Semi 用外部 mousedown 收起弹层，避免按 Tab 后仍留在日历中。
+  await page.evaluate(() => document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+  await page.waitForSelector(panel, { hidden: true, timeout: 5000 });
+  const read = await page.$eval(input, (node) => node.value.trim());
+  const matches = read === schedule.formatted || read === `${schedule.formatted}:00`;
+  if (!matches || !await page.evaluate(readScheduledRadio, false)) {
+    throw new Error(`抖音预约时间回读不一致，已停止提交（期望 ${schedule.formatted}，实际 ${read || "空"}）`);
+  }
+  console.log(`[dy] 已勾选定时并核验发布时间：${read}`);
 }
 
 export default async function (page, data, window, event) {
