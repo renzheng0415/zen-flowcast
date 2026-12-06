@@ -931,14 +931,18 @@ async function verifyDyDescriptionBeforePublish(page, text, data) {
 
 async function setDySchedule(page, schedule) {
   const readScheduledRadio = (click) => {
-    const labels = [...document.querySelectorAll('label,[role="radio"]')].filter((node) =>
-      node.getClientRects().length && node.textContent.trim().replace(/\s/g, "") === "定时发布"
-    );
-    if (labels.length !== 1) return false;
-    const label = labels[0];
-    const radio = label.querySelector('input[type="radio"]');
-    if (radio?.disabled || label.getAttribute("aria-disabled") === "true") return false;
-    if (radio?.checked || label.getAttribute("aria-checked") === "true") return true;
+    const labels = [...document.querySelectorAll('label,[role="radio"]')].filter((node) => node.getClientRects().length);
+    const text = (node) => node.textContent.trim().replace(/\s/g, "");
+    const scheduled = labels.filter((node) => text(node) === "定时发布");
+    if (scheduled.length !== 1) return false;
+    const label = scheduled[0];
+    if (label.querySelector('input:disabled') || label.getAttribute("aria-disabled") === "true") return false;
+    // 定制单选框渲染为 checkbox，真实选中状态在外层 data-checked。
+    const checked = (node) => {
+      const state = node?.getAttribute("data-checked") ?? node?.getAttribute("aria-checked");
+      return state == null ? Boolean(node?.querySelector('input[type="radio"]')?.checked) : state === "true";
+    };
+    if (checked(label)) return !labels.some((node) => text(node) === "立即发布" && checked(node));
     if (click) label.click();
     return click;
   };
@@ -948,14 +952,13 @@ async function setDySchedule(page, schedule) {
   const panel = '[class$="-datepicker-month-grid"][x-type="dateTime"]';
   const nav = `${panel} [class$="-datepicker-navigation-month"]`;
   const date = schedule.formatted.slice(0, 10);
-  const click = async (selector, label, number) => {
-    const handle = await page.waitForFunction((selector, number) => {
+  const click = async (selector, label) => {
+    const handle = await page.waitForFunction((selector) => {
       const options = [...document.querySelectorAll(selector)].filter((node) =>
         node.getClientRects().length && getComputedStyle(node).visibility === "visible"
-        && !node.closest('[disabled],[aria-disabled="true"],[class*="-switch-time-disabled"],[class*="-scrolllist-item-disabled"]')
-        && (number === undefined || Number(node.textContent.trim().match(/^\d+/)?.[0]) === number));
+        && !node.closest('[disabled],[aria-disabled="true"],[class*="-switch-time-disabled"]'));
       return options.length === 1 ? options[0] : false;
-    }, { timeout: 5000 }, selector, number).catch((error) => {
+    }, { timeout: 5000 }, selector).catch((error) => {
       if (error.name === "TimeoutError") throw new Error(`无法确认抖音预约${label}控件，已停止提交`);
       throw error;
     });
@@ -967,6 +970,11 @@ async function setDySchedule(page, schedule) {
   };
 
   await click(input, "时间输入");
+  const timePanelOpen = await page.$$eval(`${panel} [x-open-type="time"]`, (nodes) =>
+    nodes.some((node) => node.getClientRects().length && getComputedStyle(node).visibility === "visible"));
+  if (timePanelOpen) {
+    await click(`${panel} :is([aria-label="Switch to date panel"],[class$="-datepicker-switch-date"],[class*="-datepicker-switch-date "])`, "切换日期");
+  }
   const calendar = await page.waitForSelector(nav, { visible: true, timeout: 5000 }).catch((error) => {
     if (error.name === "TimeoutError") return null;
     throw error;
@@ -1019,8 +1027,43 @@ async function setDySchedule(page, schedule) {
     }
     await click(`${panel} :is([aria-label="Switch to time panel"],[class$="-datepicker-switch-time"],[class*="-datepicker-switch-time "])`, "切换时间");
     for (const [unit, value, label] of [["hour", schedule.hour, "小时"], ["minute", schedule.minute, "分钟"]]) {
-      const column = `${panel} [class*="-timepicker-list-${unit}"]`;
-      await click(`${column} :is(li,[role="option"])`, label, value);
+      // 抖音的 Semi 滚轮会重复渲染两组数字，滚动到中央选中线后才提交数值。
+      const column = `${panel} [class*="-scrolllist-item-wheel"][class$="-list-${unit}"]`;
+      const ready = await page.waitForFunction((column, value) => {
+        const columns = [...document.querySelectorAll(column)].filter((node) =>
+          node.getClientRects().length && getComputedStyle(node).visibility === "visible");
+        if (columns.length !== 1) return false;
+        const scroller = columns[0].querySelector('[class$="-scrolllist-list-outer"]');
+        if (!scroller || scroller.scrollHeight <= scroller.clientHeight) return false;
+        const bounds = scroller.getBoundingClientRect();
+        const center = bounds.top + scroller.clientHeight / 2;
+        const positions = [...scroller.querySelectorAll("li")].filter((item) => {
+          const match = item.textContent.trim().match(/^(\d{1,2})(?:时|分)?$/);
+          return match && Number(match[1]) === value
+            && !item.matches('[disabled],[aria-disabled="true"],[class*="-scrolllist-item-disabled"]');
+        }).map((item) => {
+          const rect = item.getBoundingClientRect();
+          return scroller.scrollTop + rect.top + rect.height / 2 - center;
+        }).filter((position) => position >= 0 && position <= scroller.scrollHeight - scroller.clientHeight);
+        if (!positions.length) return false;
+        const nearest = positions.reduce((a, b) =>
+          Math.abs(a - scroller.scrollTop) <= Math.abs(b - scroller.scrollTop) ? a : b);
+        scroller.scrollTo({ top: nearest, behavior: "instant" });
+        return true;
+      }, { timeout: 5000 }, column, value).catch((error) => {
+        if (error.name === "TimeoutError") throw new Error(`无法确认抖音预约${label}滚轮，已停止提交`);
+        throw error;
+      });
+      await ready.dispose();
+      const selected = await page.waitForFunction((input, unit, value, date) => {
+        const text = document.querySelector(input)?.value.trim();
+        if (!text?.startsWith(`${date} `)) return false;
+        return Number(text.slice(unit === "hour" ? 11 : 14, unit === "hour" ? 13 : 16)) === value;
+      }, { timeout: 5000 }, input, unit, value, date).catch((error) => {
+        if (error.name === "TimeoutError") throw new Error(`抖音预约${label}滚动后回读不一致，已停止提交`);
+        throw error;
+      });
+      await selected.dispose();
     }
   } else {
     // 兼容允许键入的表单版本。Puppeteer 需要分别按下和释放修饰键。
