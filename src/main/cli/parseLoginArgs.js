@@ -33,7 +33,9 @@ export function parseLoginArgs(subArgv) {
     saveQrPng: null,
     puppeteerHeadless: false,
     force: false,
-    browser: 'electron'
+    browser: 'electron',
+    // 视频号登录通道：sph=视频号扫码（旧行为）/ talent=带货助手扫码并自动换票 / both=两者都做
+    via: 'sph'
   }
 
   for (let i = 0; i < args.length; i++) {
@@ -62,6 +64,12 @@ export function parseLoginArgs(subArgv) {
       out.puppeteerHeadless = true
     } else if (a === '--force') {
       out.force = true
+    } else if (a === '--via') {
+      const v = String(args[++i] || '').trim()
+      if (!['sph', 'talent', 'both'].includes(v)) {
+        return { ok: false, error: '--via 需为 sph / talent / both' }
+      }
+      out.via = v
     } else if (a === '--browser') {
       out.browser = args[++i]
       if (!['electron', 'chrome'].includes(out.browser)) {
@@ -86,6 +94,13 @@ export function parseLoginArgs(subArgv) {
     }
   }
   out.platform = pt
+
+  if (out.via !== 'sph' && out.platform !== '视频号') {
+    return { ok: false, error: '--via talent|both 仅适用于视频号登录' }
+  }
+  if (out.via !== 'sph' && out.browser === 'chrome') {
+    return { ok: false, error: '--via talent|both 不支持 --browser chrome' }
+  }
 
   if (out.browser === 'chrome' && out.platform !== '视频号') {
     return { ok: false, error: '--browser chrome 当前仅支持视频号登录' }

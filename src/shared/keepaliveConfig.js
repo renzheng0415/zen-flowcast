@@ -17,6 +17,8 @@ export function normalizeKeepaliveConfig(raw = {}) {
     cloudBaseUrl: text(config.cloudBaseUrl),
     apiToken: text(config.apiToken),
     pollIntervalSec: bounded(config.pollIntervalSec, 30, 3600, 120),
+    // 借道换票：auto=自动换票 / observe=只记录状态不动作 / off=完全停用
+    talentBridge: choices(config.talentBridge, ['auto', 'observe', 'off'], 'auto'),
   };
 }
 

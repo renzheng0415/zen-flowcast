@@ -3,9 +3,104 @@
 const HOST = "channels.weixin.qq.com";
 const pending = new WeakMap();
 
+/**
+ * 只认视频号助手自己的 host。
+ *
+ * 历史实现把 `weixin.qq.com` 与 `channels.weixin.qq.com` 都当成视频号 cookie，
+ * 于是 --force 重登、会话整理都会顺手清掉同 partition 里店铺域下的 cookie。
+ * 带货助手（store.weixin.qq.com）的 talent_token / talent_rand / talent_magic
+ * 是长续航锚，一旦被误清就再也换不出新 sessionid，因此这里只保留 host 精确匹配。
+ */
 export function isSphCookie(cookie) {
   const domain = String(cookie.domain || "").replace(/^\./, "");
-  return domain === HOST || domain === "weixin.qq.com";
+  return domain === HOST;
+}
+
+/* ------------------------------------------------------------------ 带货助手锚 */
+
+/** store 域的带货助手会话 cookie（talent_* / biz_*） */
+const TALENT_COOKIE_RE = /^(talent|biz)_(token|rand|magic)$/;
+
+function isStoreHost(domain) {
+  return String(domain || "").replace(/^\./, "") === "store.weixin.qq.com";
+}
+
+/**
+ * 把带货助手的 session cookie 补上明确过期时间再写回同一 partition。
+ * Chromium 把没有 expires 的 cookie 当 session cookie，进程退出即丢；
+ * 补上 expirationDate 才会随 Cookies SQLite 落盘，重启后锚还在。
+ *
+ * @returns {Promise<{matched:number, items:Array<{name:string,action:string}>}>}
+ */
+export async function persistTalentCookies(ses, days = 30) {
+  const all = await ses.cookies.get({});
+  const targets = all.filter((c) => isStoreHost(c.domain) && TALENT_COOKIE_RE.test(String(c.name || "")) && c.value);
+  const items = [];
+  const expiresAt = Date.now() + Math.max(1, Number(days) || 30) * 86400 * 1000;
+  for (const cookie of targets) {
+    const already =
+      cookie.expirationDate != null && cookie.expirationDate * 1000 > Date.now() + 86400 * 1000;
+    if (already) {
+      items.push({ name: cookie.name, action: "keep" });
+      continue;
+    }
+    const domain = String(cookie.domain || "").replace(/^\./, "");
+    const payload = {
+      url: `https://${domain}${cookie.path || "/"}`,
+      name: cookie.name,
+      value: cookie.value,
+      path: cookie.path || "/",
+      httpOnly: Boolean(cookie.httpOnly),
+      secure: cookie.secure !== false,
+      expirationDate: Math.floor(expiresAt / 1000),
+    };
+    if (cookie.sameSite) {
+      payload.sameSite =
+        { strict: "strict", lax: "lax", no_restriction: "no_restriction" }[cookie.sameSite] || cookie.sameSite;
+    }
+    if (cookie.hostOnly === false || String(cookie.domain || "").startsWith(".")) payload.domain = cookie.domain;
+    try {
+      await ses.cookies.set(payload);
+      items.push({ name: cookie.name, action: "persisted" });
+    } catch (error) {
+      items.push({ name: cookie.name, action: "failed", error: String((error && error.message) || error).slice(0, 80) });
+    }
+  }
+  if (targets.length) {
+    try {
+      await ses.cookies.flushStore();
+    } catch (_) {}
+    try {
+      await Promise.resolve(ses.flushStorageData());
+    } catch (_) {}
+  }
+  return { matched: targets.length, items };
+}
+
+/**
+ * 只读检查带货助手锚：是否三个都在、是否已持久化（不打印 value）。
+ */
+export async function readTalentCookiesMeta(ses) {
+  const all = await ses.cookies.get({});
+  const anchors = all
+    .filter((c) => isStoreHost(c.domain) && TALENT_COOKIE_RE.test(String(c.name || "")))
+    .map((c) => ({
+      name: c.name,
+      hostOnly: Boolean(c.hostOnly),
+      expires: c.expirationDate != null ? Math.round(c.expirationDate * 1000) : null,
+      persistent: c.expirationDate != null,
+      valueLen: c.value ? c.value.length : 0,
+    }));
+  const names = anchors.map((a) => a.name);
+  const required = ["talent_token", "talent_rand", "talent_magic"];
+  const ok = required.every((n) => names.includes(n));
+  const earliest = anchors.filter((a) => a.expires).map((a) => a.expires);
+  return {
+    ok,
+    anchors,
+    missing: required.filter((n) => !names.includes(n)),
+    expiresAt: earliest.length ? Math.min(...earliest) : null,
+  };
 }
 
 function cookieUrl(cookie) {

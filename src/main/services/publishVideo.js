@@ -18,6 +18,7 @@ import {
 } from "./resolvePublishFile";
 import { resolveAccountPublishMode } from "./accountPublishSettingsResolver.js";
 import { resolveTaskPartition } from "./accountLookup.js";
+import { reviveSphViaTalent } from "./sphKeepalive/talentBridge.js";
 import { resolvePublishCompletion } from "../../shared/publishResult.js";
 import { normalizeVideoMetadata } from "../../shared/videoMetadata.js";
 
@@ -426,6 +427,8 @@ async function runSingleFilePublishInner(
       finish({ exitCode: 1, status: "failed", message, id: recordId });
     }, CLI_PUBLISH_TIMEOUT_MS);
 
+    // 视频号登录态失效时，先尝试借道换票再重试一次，避免直接退出码 5 中断整条流水线
+    let noLoginRetried = false;
     const transport = {
       reply(channel, payload) {
         if (channel === "puppeteerFile-done") {
@@ -467,6 +470,51 @@ async function runSingleFilePublishInner(
           }
           const message = (payload && payload.message) || "登录态异常或未登录";
           console.error("登录态异常或未登录:", JSON.stringify(payload));
+
+          const isSph =
+            String(taskPayload.pt || "").includes("视频号") ||
+            String(taskPayload.partition || "").includes("视频号");
+          if (isSph && !noLoginRetried) {
+            noLoginRetried = true;
+            console.log("[publish] 视频号登录态失效，尝试借道换票后再重试 1 次…");
+            Promise.resolve()
+              .then(() =>
+                reviveSphViaTalent({
+                  partition: taskPayload.partition,
+                  phone: taskPayload.phone,
+                  force: false,
+                })
+              )
+              .then((revived) => {
+                if (revived && revived.ok) {
+                  console.log(`[publish] 借道换票成功（${revived.ms}ms），重试发布`);
+                  runPuppeteerTask(taskPayload, transport, () => {});
+                  return;
+                }
+                console.error(`[publish] 借道换票未成功：${revived && revived.result}`);
+                updateRecord("login_required", message);
+                finish({
+                  exitCode: 5,
+                  status: "login_required",
+                  message,
+                  id: recordId,
+                  loginRequired: true,
+                });
+              })
+              .catch((error) => {
+                console.error("[publish] 借道换票异常:", error && error.message);
+                updateRecord("login_required", message);
+                finish({
+                  exitCode: 5,
+                  status: "login_required",
+                  message,
+                  id: recordId,
+                  loginRequired: true,
+                });
+              });
+            return;
+          }
+
           // 登录失效不是内容失败：单独状态 + 退出码 5，便于流水线提示"先补登录"
           updateRecord("login_required", message);
           finish({

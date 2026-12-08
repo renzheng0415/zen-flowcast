@@ -97,13 +97,28 @@ export const SPH_AUTH_PROBE = {
    * 两种都会让发布页跳到 login.html，因此都按未登录处理。
    */
   invalidErrCodes: [300330, 300333, 300334, 300342],
+  /**
+   * 官方前端判定「会话需要重新登录」的区间（login bundle 原文）：
+   *   m = e => e < 300350 && e >= 300330
+   * 枚举里只有 300330(MinNeedLogin) / 300350(MaxNeedLogin) / 300334(OtherDeviceLogin)，
+   * 300342 等未命名码也落在这个区间内，因此统一按区间判定，别再逐个枚举。
+   */
+  invalidErrCodeRange: [300330, 300350],
 };
+
+/** 错误码是否落在官方的「需要重新登录」区间 [300330, 300350) */
+export function isSphInvalidCode(errCode) {
+  const code = Number(errCode);
+  if (!Number.isFinite(code)) return false;
+  const [min, max] = SPH_AUTH_PROBE.invalidErrCodeRange;
+  return code >= min && code < max;
+}
 
 /** 视频号会话失效的错误码（服务端作废 sessionid） */
 export function isSphSessionInvalid(payload) {
   if (!payload) return false;
   const code = payload.errCode != null ? payload.errCode : payload.errcode;
-  return SPH_AUTH_PROBE.invalidErrCodes.includes(Number(code));
+  return isSphInvalidCode(code) || SPH_AUTH_PROBE.invalidErrCodes.includes(Number(code));
 }
 
 /** 探测响应是否明确表示「会话有效」 */
@@ -120,6 +135,7 @@ const SPH_INVALID_REASONS = {
   300330: "视频号登录凭据无效，请重新登录",
   300333: "视频号会话已失效（请重新扫码登录）",
   300334: "视频号会话已失效（服务端已作废），请重新登录",
+  300342: "视频号会话已过期（发证超过有效期），正在尝试自动续期",
 };
 
 /** 把探测错误码翻成可读原因 */

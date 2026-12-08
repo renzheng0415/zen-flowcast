@@ -194,6 +194,8 @@ export default {
           contextIsolation: true,
           webviewTag: false,
           devTools: true,
+          // 不关掉节流，被遮挡的登录窗里二维码 iframe 会卡在「加载失败，点击重试」
+          backgroundThrottling: false,
         },
       });
       registerAccountLoginWindow(win, partition);

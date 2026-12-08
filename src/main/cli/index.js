@@ -625,6 +625,7 @@ export async function runCliMain(argv = process.argv) {
         puppeteerHeadless: v.puppeteerHeadless,
         phone: v.phone || null,
         force: v.force || false,
+        via: v.via || "sph",
       };
       if (v.platform === "视频号") {
         if (v.browser === "chrome") {

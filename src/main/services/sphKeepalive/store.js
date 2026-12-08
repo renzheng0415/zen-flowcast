@@ -52,4 +52,38 @@ export function saveConfig(input) {
 }
 
 export const readStatus = () => read('status');
-export const saveStatus = (state) => write('status', state);
+
+/**
+ * 状态落盘：写前重读 → 按账号 id 浅合并 → 原子 tmp+rename。
+ *
+ * 桌面端巡检与 CLI（keepalive check / revive / stats-sync 自愈）会并发写同一份
+ * status.json，历史实现是整文件覆盖，后写的一方会把对方的字段（talentLoggedIn、
+ * revivedAt、bridge 台账等）整段吞掉。这里改成合并写，显式传入的账号字段优先。
+ */
+export function saveStatus(state) {
+  const incoming = state && typeof state === 'object' ? state : {};
+  const previous = read('status');
+  const accounts = { ...(previous.accounts || {}) };
+  for (const [id, account] of Object.entries(incoming.accounts || {})) {
+    accounts[id] = { ...(accounts[id] || {}), ...(account || {}) };
+  }
+  const merged = {
+    ...previous,
+    ...incoming,
+    accounts,
+    checkedAt: incoming.checkedAt || previous.checkedAt || null,
+  };
+  write('status', merged);
+  return merged;
+}
+
+/** 只更新单个账号的若干字段（同样走合并写） */
+export function patchAccountStatus(accountId, patch = {}) {
+  if (!accountId) return read('status');
+  const previous = read('status');
+  const accounts = { ...(previous.accounts || {}) };
+  accounts[accountId] = { ...(accounts[accountId] || {}), ...(patch || {}) };
+  const merged = { ...previous, accounts };
+  write('status', merged);
+  return merged;
+}

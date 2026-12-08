@@ -24,6 +24,7 @@ import {
 } from "./sphSessionUtil.js";
 import { prepareSphAccountLoginSession } from "../sphLoginSession.js";
 import { probeSphSession } from "../sphAuthProbe.js";
+import { runSphTalentCliLogin } from "./sphTalentCliLogin.js";
 import { isSphCookie, replaceSphCookies } from "../sphCookieSession.js";
 import {
   clearSphLoginBackup,
@@ -378,6 +379,7 @@ export async function runSphCliLogin({
   saveQrPngPath = null,
   phone = null,
   force = false,
+  via = "sph",
 }) {
   const cfg = ptConfig.视频号;
   if (!cfg) {
@@ -392,6 +394,15 @@ export async function runSphCliLogin({
     "=> 实际使用:",
     part
   );
+
+  // 带货助手通道：扫带货助手 → 持久化 30 天锚 → 纯网页换票
+  if (via === "talent" || via === "both") {
+    console.log("[sph-cli-login] 使用带货助手通道（--via " + via + "）");
+    const code = await runSphTalentCliLogin({ partition: part, phone, timeoutMs, show });
+    if (code === 0) return 0;
+    if (via === "talent") return code;
+    console.log("[sph-cli-login] 带货助手通道未成功，继续走视频号扫码登录");
+  }
 
   // 与 GUI open-account-login-window 保持一致：先应用代理配置
   let prepared;

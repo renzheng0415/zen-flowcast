@@ -7,9 +7,15 @@ import { listAllAccountRecords } from '../accountLookup.js';
 import { applyAccountProxyToSession } from '../proxyConfig.js';
 import { hasActivePublishTasks } from '../puppeteerFile.js';
 import { probeSphSession } from '../sphAuthProbe.js';
+import { isSphInvalidCode } from '../../../shared/loginState.js';
+import { readTalentCookiesMeta } from '../sphCookieSession.js';
+import { reviveSphViaTalent } from './talentBridge.js';
 import { readStatus, saveStatus } from './store.js';
 
-const BROWSER_HEARTBEAT_INTERVAL_MS = 3.5 * 3600 * 1000;
+/** 页面心跳：实测对 sessionid 续命无效，仅保留极低频的保活兜底（12h） */
+const BROWSER_HEARTBEAT_INTERVAL_MS = 12 * 3600 * 1000;
+/** 视频号仍在线但距发证 ≥22h 时做一次预防性换票，避开 26h 硬失效窗口 */
+const PREVENTIVE_REVIVE_AGE_MS = 22 * 3600 * 1000;
 const BROWSER_HEARTBEAT_LOAD_TIMEOUT_MS = 15000;
 const BROWSER_HEARTBEAT_SETTLE_MS = 5000;
 const BROWSER_HEARTBEAT_TOTAL_TIMEOUT_MS = 22000;
@@ -102,6 +108,13 @@ export function localStatus(config) {
     ok: true, mode: 'local', checkedAt: state.checkedAt || null,
     accounts: Object.entries(state.accounts || {}).map(([id, account]) => ({
       id, label: account.label, lastCheckAt: account.lastCheckAt, lastOkAt: account.lastOkAt,
+      talentLoggedIn: account.talentLoggedIn === true,
+      talentExpiresAt: account.talentExpiresAt || null,
+      talentLastOkAt: account.talentLastOkAt || null,
+      issuedAt: account.issuedAt || null,
+      revivedAt: account.revivedAt || null,
+      revivedCount: Number(account.revivedCount) || 0,
+      bridge: account.bridge || null,
       ...computeSessionHealth(account, Date.now(), config.expiryWarnHours),
     })),
   };
@@ -121,6 +134,8 @@ async function check(config) {
   const accounts = {};
   const groups = listAllAccountRecords().filter((account) => account.pt === '视频号');
   const partitions = new Set();
+  const bridgeMode = config.talentBridge || 'auto';
+
   for (const account of groups) {
     const partition = buildAccountPartitionOf(account, '视频号');
     if (!partition || partitions.has(partition)) continue;
@@ -129,23 +144,71 @@ async function check(config) {
     const id = createHash('sha256').update(partition).digest('hex').slice(0, 16);
     const label = account.accountName || account.phone || '视频号';
     const state = { ...previous[id], label };
+
+    /* 1) 锚状态：每次都刷新（只读，成本极低） */
+    try {
+      const meta = await readTalentCookiesMeta(session.fromPartition(partition));
+      state.talentLoggedIn = Boolean(meta.ok);
+      state.talentExpiresAt = meta.expiresAt || null;
+      if (meta.ok) state.talentLastOkAt = Date.now();
+    } catch (error) {
+      state.talentLoggedIn = false;
+      state.talentLastOkAt = state.talentLastOkAt || null;
+    }
+
+    /* 2) 视频号自身鉴权 */
     const probe = await probeSphSession(partition);
     state.lastCheckAt = Date.now();
     state.networkWarning = !probe.ok;
-    if (probe.ok && typeof probe.loggedIn === 'boolean') {
-      if (probe.loggedIn) {
-        if (state.loggedIn === false || !state.firstConfirmedAt) {
-          state.firstConfirmedAt = state.lastCheckAt;
+
+    const invalid = probe.ok && probe.loggedIn === false;
+    const invalidCode = invalid ? Number(probe.errCode) : null;
+    const expired = invalid && (isSphInvalidCode(invalidCode) || invalidCode == null);
+
+    if (probe.ok && typeof probe.loggedIn === 'boolean') state.loggedIn = probe.loggedIn;
+
+    /* 3) 自动换票 */
+    let reviveAttempt = null;
+    if (bridgeMode === 'auto' && state.talentLoggedIn) {
+      const issuedAt = Number(state.issuedAt || state.firstConfirmedAt || 0);
+      const ageMs = issuedAt ? state.lastCheckAt - issuedAt : 0;
+      const needRepair = expired;
+      const needPreventive = probe.ok && probe.loggedIn === true && ageMs >= PREVENTIVE_REVIVE_AGE_MS;
+      if (needRepair || needPreventive) {
+        reviveAttempt = await reviveSphViaTalent({
+          partition,
+          accountId: id,
+          phone: account.phone,
+          force: false,
+        });
+        state.bridge = {
+          lastAttemptAt: Date.now(),
+          result: reviveAttempt.result,
+          ms: reviveAttempt.ms,
+          consecutiveFailures: reviveAttempt.ok ? 0 : (Number(state.bridge?.consecutiveFailures) || 0) + 1,
+        };
+        if (reviveAttempt.ok) {
+          const now = Date.now();
+          state.loggedIn = true;
+          state.networkWarning = false;
           state.notification = null;
-        }
-        state.lastOkAt = state.lastCheckAt;
-        if (!hasActivePublishTasks() &&
-            (!state.lastBrowserRefreshAt || state.lastCheckAt - state.lastBrowserRefreshAt >= BROWSER_HEARTBEAT_INTERVAL_MS)) {
-          if (await refreshSphPlatformHeartbeat(partition)) state.lastBrowserRefreshAt = Date.now();
+          state.lastOkAt = now;
+          state.firstConfirmedAt = now;
+          state.issuedAt = now;
+          state.revivedAt = now;
+          state.revivedCount = (Number(state.revivedCount) || 0) + 1;
         }
       }
-      state.loggedIn = probe.loggedIn;
     }
+
+    /* 4) 页面心跳：只在非 auto 模式、且确实在线时做极低频兜底 */
+    if (bridgeMode !== 'auto' && state.loggedIn === true && !hasActivePublishTasks() &&
+        (!state.lastBrowserRefreshAt || state.lastCheckAt - state.lastBrowserRefreshAt >= BROWSER_HEARTBEAT_INTERVAL_MS)) {
+      if (await refreshSphPlatformHeartbeat(partition)) state.lastBrowserRefreshAt = Date.now();
+    }
+
+    if (state.loggedIn === true && !state.issuedAt) state.issuedAt = state.firstConfirmedAt || state.lastOkAt || null;
+
     const { status } = computeSessionHealth(state, state.lastCheckAt, config.expiryWarnHours);
     if (['expiring_soon', 'expired'].includes(status) && state.notification !== status) {
       const title = status === 'expired' ? '视频号登录已失效' : '视频号登录检查提醒';

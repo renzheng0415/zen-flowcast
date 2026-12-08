@@ -9,6 +9,8 @@ import { collectAccount } from "../services/dataStats/collector.js";
 import store from "../services/dataStats/store.js";
 import { findAccountRecordFlexible, resolveTaskPartition } from "../services/accountLookup.js";
 import { legacyPhoneGroup } from "../../shared/accountIdentity.js";
+import { createHash } from "node:crypto";
+import { reviveSphViaTalent } from "../services/sphKeepalive/talentBridge.js";
 
 const normalizeTitle = (s) =>
   String(s || "").replace(/[\u200B-\u200D\uFEFF]/g, "").trim();
@@ -29,7 +31,34 @@ export async function runStatsCli({ action, platform, phone, title }) {
   if (action === "sync") {
     const startedAt = Date.now();
     try {
-      const data = await collectAccount({ partition, platform });
+      const collect = async () => collectAccount({ partition, platform });
+      let data;
+      try {
+        data = await collect();
+      } catch (firstError) {
+        const raw = (firstError && firstError.message) || String(firstError);
+        const notLoggedIn =
+          (firstError && firstError.code === "NOT_LOGGED_IN") || /^NOT_LOGGED_IN:/.test(raw);
+        // 视频号掉线先借道换票一次再重试，避免 21:12 的定时采集直接失败
+        if (platform === "视频号" && notLoggedIn) {
+          const accountId = createHash("sha256").update(String(partition)).digest("hex").slice(0, 16);
+          const revived = await reviveSphViaTalent({
+            partition,
+            accountId,
+            phone,
+            force: false,
+          });
+          if (revived.ok) {
+            console.log(`[stats-sync] 借道换票成功（${revived.ms}ms），重试采集 1 次`);
+            data = await collect();
+          } else {
+            console.error(`[stats-sync] 借道换票未成功：${revived.result}`);
+            throw firstError;
+          }
+        } else {
+          throw firstError;
+        }
+      }
       store.mergeDaily(statsGroup, platform, data.overview, data.fansHistory);
       store.mergeWorks(statsGroup, platform, data.works);
       store.writeMeta(statsGroup, platform, {

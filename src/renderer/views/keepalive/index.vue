@@ -39,6 +39,9 @@
           <el-button v-if="form.mode === 'local' && form.hasWebhook" size="small" @click="task('test-webhook')">发送测试通知</el-button>
           <el-button v-if="form.mode === 'local' && form.hasWebhook" size="small" @click="task('clear-webhook')">清除 Webhook</el-button>
           <el-button v-if="form.mode === 'local'" size="small" @click="task('generate-daemon')">导出后台巡检模板</el-button>
+          <el-button v-if="form.mode === 'local'" size="small" type="warning" :disabled="busy" @click="talent('login-talent')">带货助手登录（长续航）</el-button>
+          <el-button v-if="form.mode === 'local'" size="small" :disabled="busy" @click="talent('probe-talent')">检测带货助手锚</el-button>
+          <el-button v-if="form.mode === 'local'" size="small" type="primary" :disabled="busy" @click="talent('revive')">立即借道换票</el-button>
           <el-button v-if="form.mode === 'cloud'" size="small" @click="task('test-cloud')">测试已保存的连接</el-button>
         </div>
       </section>
@@ -50,11 +53,23 @@
           <el-table-column label="状态" min-width="102"><template #default="{ row }">{{ statuses[row.status] || statuses.unknown }}</template></el-table-column>
           <el-table-column label="会话时长" min-width="105"><template #default="{ row }"><span v-if="row.ageHours != null">{{ row.ageHours.toFixed(1) }} 小时</span><span v-else>—</span></template></el-table-column>
           <el-table-column label="最近确认在线" min-width="145"><template #default="{ row }">{{ formatted(row.lastOkAt) }}</template></el-table-column>
+          <el-table-column label="带货助手锚" min-width="110"><template #default="{ row }">
+            <span :class="row.talentLoggedIn ? 'talent-ok' : 'talent-off'">{{ row.talentLoggedIn ? '在线' : '未登录' }}</span>
+          </template></el-table-column>
+          <el-table-column label="锚到期" min-width="120"><template #default="{ row }">{{ row.talentExpiresAt ? formatted(row.talentExpiresAt) : '—' }}</template></el-table-column>
+          <el-table-column label="换票" min-width="150"><template #default="{ row }">
+            <span v-if="row.revivedCount">{{ row.revivedCount }} 次{{ row.revivedAt ? '／' + formatted(row.revivedAt) : '' }}</span>
+            <span v-else>—</span>
+          </template></el-table-column>
         </el-table>
       </section>
     </div>
   </div>
 </template>
+<style scoped>
+.talent-ok { color: #1a9c62; }
+.talent-off { color: #c45656; }
+</style>
 <script>
 import { ipcRenderer } from 'electron';
 import { normalizeKeepaliveConfig } from '../../../shared/keepaliveConfig.js';
@@ -85,6 +100,27 @@ export default {
         this.message = this.status.skipped ? '有发布任务在运行，本次暂缓巡检。' : '';
       } catch (error) { this.message = error.message; }
       finally { if (check) this.busy = false; }
+    },
+    async talent(action) {
+      this.busy = true;
+      this.message = '';
+      try {
+        const result = await ipcRenderer.invoke(`keepalive:${action}`);
+        if (action === 'probe-talent') {
+          this.message = result && result.ok
+            ? `带货助手锚正常（绑定视频号 ${result.finderCount || 0} 个，${result.finder || '—'}）`
+            : `带货助手不可用：${(result && result.result) || 'unknown'}`;
+        } else if (action === 'revive') {
+          this.message = result && result.ok ? '借道换票成功，视频号会话已续期' : `借道换票未成功：${(result && result.result) || 'unknown'}`;
+        } else {
+          this.message = result && result.ok ? '带货助手登录并换票成功' : `带货助手登录未完成（退出码 ${result && result.exitCode}）`;
+        }
+        await this.refresh();
+      } catch (error) {
+        this.message = error.message;
+      } finally {
+        this.busy = false;
+      }
     },
     async task(name) {
       this.busy = true;
