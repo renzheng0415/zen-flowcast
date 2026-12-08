@@ -174,6 +174,10 @@ export function loginHelpText() {
       --phone <id>      账号手机号（与 GUI 一致，与 --partition 二选一）
       --partition <p>   完整 partition，如 persist:13800138000抖音
       --browser <name>   electron（默认）或 chrome（仅视频号，显示本机 Chrome 登录窗口）
+      --via <sph|talent|both>  视频号登录通道（仅 electron）：
+                        sph（默认，视频号扫码）、
+                        talent（微信小店带货助手扫码并自动换票，30 天持久锚）、
+                        both（先带货助手再视频号扫码）
       --show              弹出登录窗口（视频号默认支持；抖音 CLI 不支持）
       --hide              不显示窗口（默认即为隐藏）
       --no-terminal-qr    关闭终端二维码时须使用 --puppeteer-headless
@@ -195,6 +199,7 @@ export function loginHelpText() {
 示例:
   electron . cli login -p dy --phone 13800138000
   electron . cli login -p sph --phone 13800138000 --show
+  electron . cli login -p sph --phone 13800138000 --via talent --show
   electron . cli login -p sph --phone 13800138000 --browser chrome
   electron . cli login -p sph --phone 宠物
   xvfb-run -a ./Zen FlowCast-*-linux-x86_64.AppImage cli login -p dy --phone 13800138000

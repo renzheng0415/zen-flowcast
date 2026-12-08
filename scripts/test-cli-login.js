@@ -33,7 +33,7 @@ buildSync({
   outfile: blocksBundle,
 });
 
-const { parseLoginArgs } = require(loginBundle);
+const { parseLoginArgs, loginHelpText } = require(loginBundle);
 const { nativeImageToBlockLines, nativeImageToHalfBlockLines } = require(blocksBundle);
 
 (() => {
@@ -64,6 +64,36 @@ const { nativeImageToBlockLines, nativeImageToHalfBlockLines } = require(blocksB
   const r = parseLoginArgs(["--help"]);
   assert.strictEqual(r.ok, true);
   assert.strictEqual(r.value.help, true);
+  const help = loginHelpText();
+  assert.ok(help.includes("--via <sph|talent|both>"), "loginHelpText 应包含 --via 说明");
+  assert.ok(help.includes("talent") && help.includes("both"), "loginHelpText 应说明 talent / both");
+})();
+
+(() => {
+  const r = parseLoginArgs(["-p", "sph", "--phone", "13800138000", "--via", "talent"]);
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.value.via, "talent");
+})();
+
+(() => {
+  const r = parseLoginArgs(["-p", "sph", "--phone", "13800138000", "--via", "both"]);
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.value.via, "both");
+})();
+
+(() => {
+  const r = parseLoginArgs(["-p", "dy", "--phone", "13800138000", "--via", "talent"]);
+  assert.strictEqual(r.ok, false);
+})();
+
+(() => {
+  const r = parseLoginArgs(["-p", "sph", "--phone", "13800138000", "--via", "talent", "--browser", "chrome"]);
+  assert.strictEqual(r.ok, false);
+})();
+
+(() => {
+  const r = parseLoginArgs(["-p", "sph", "--phone", "13800138000", "--via", "invalid"]);
+  assert.strictEqual(r.ok, false);
 })();
 
 (() => {
