@@ -62,7 +62,7 @@ export function registerKeepalive() {
   handle('keepalive:probe-talent', async () => {
     const target = resolveSphTarget();
     if (!target) return { ok: false, result: 'no_sph_account' };
-    return probeTalentBridge({ partition: target.partition, phone: target.phone });
+    return probeTalentBridge({ partition: target.partition, accountId: target.accountId, phone: target.phone });
   });
   handle('keepalive:revive', async () => {
     const target = resolveSphTarget();

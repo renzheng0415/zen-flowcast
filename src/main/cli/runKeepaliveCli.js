@@ -24,7 +24,11 @@ export async function runKeepaliveCli(args) {
         return 1;
       }
       if (options.action === 'probe-talent') {
-        const probe = await probeTalentBridge({ partition: target.partition, phone: target.phone });
+        const probe = await probeTalentBridge({
+          partition: target.partition,
+          accountId: target.accountId,
+          phone: target.phone,
+        });
         console.log(
           JSON.stringify({
             ok: Boolean(probe.ok),

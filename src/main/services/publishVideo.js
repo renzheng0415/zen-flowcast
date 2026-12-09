@@ -18,7 +18,9 @@ import {
 } from "./resolvePublishFile";
 import { resolveAccountPublishMode } from "./accountPublishSettingsResolver.js";
 import { resolveTaskPartition } from "./accountLookup.js";
+import { createHash } from "node:crypto";
 import { reviveSphViaTalent } from "./sphKeepalive/talentBridge.js";
+import { getTalentBridgeMode } from "./sphKeepalive/store.js";
 import { resolvePublishCompletion } from "../../shared/publishResult.js";
 import { normalizeVideoMetadata } from "../../shared/videoMetadata.js";
 
@@ -474,13 +476,17 @@ async function runSingleFilePublishInner(
           const isSph =
             String(taskPayload.pt || "").includes("视频号") ||
             String(taskPayload.partition || "").includes("视频号");
-          if (isSph && !noLoginRetried) {
+          if (isSph && !noLoginRetried && getTalentBridgeMode() === "auto") {
             noLoginRetried = true;
             console.log("[publish] 视频号登录态失效，尝试借道换票后再重试 1 次…");
+            const accountId = taskPayload.partition
+              ? createHash("sha256").update(String(taskPayload.partition)).digest("hex").slice(0, 16)
+              : "";
             Promise.resolve()
               .then(() =>
                 reviveSphViaTalent({
                   partition: taskPayload.partition,
+                  accountId,
                   phone: taskPayload.phone,
                   force: false,
                 })

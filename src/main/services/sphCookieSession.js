@@ -1,5 +1,7 @@
 "use strict";
 
+import { createHash } from "node:crypto";
+
 const HOST = "channels.weixin.qq.com";
 const pending = new WeakMap();
 
@@ -78,28 +80,38 @@ export async function persistTalentCookies(ses, days = 30) {
 }
 
 /**
- * 只读检查带货助手锚：是否三个都在、是否已持久化（不打印 value）。
+ * 只读检查带货助手锚：是否三个都在、是否已持久化（不打印 value，仅计算不可逆指纹用于变更判定）。
  */
-export async function readTalentCookiesMeta(ses) {
+export async function readTalentCookiesMeta(ses, nowMs = Date.now()) {
   const all = await ses.cookies.get({});
-  const anchors = all
-    .filter((c) => isStoreHost(c.domain) && TALENT_COOKIE_RE.test(String(c.name || "")))
-    .map((c) => ({
-      name: c.name,
-      hostOnly: Boolean(c.hostOnly),
-      expires: c.expirationDate != null ? Math.round(c.expirationDate * 1000) : null,
-      persistent: c.expirationDate != null,
-      valueLen: c.value ? c.value.length : 0,
-    }));
+  const active = all.filter(
+    (c) =>
+      isStoreHost(c.domain) &&
+      TALENT_COOKIE_RE.test(String(c.name || "")) &&
+      Boolean(c.value) &&
+      (c.expirationDate == null || c.expirationDate * 1000 > nowMs)
+  );
+  const anchors = active.map((c) => ({
+    name: c.name,
+    hostOnly: Boolean(c.hostOnly),
+    expires: c.expirationDate != null ? Math.round(c.expirationDate * 1000) : null,
+    persistent: c.expirationDate != null,
+    valueLen: c.value ? c.value.length : 0,
+  }));
   const names = anchors.map((a) => a.name);
   const required = ["talent_token", "talent_rand", "talent_magic"];
   const ok = required.every((n) => names.includes(n));
   const earliest = anchors.filter((a) => a.expires).map((a) => a.expires);
+  const tokenCookie = active.find((c) => c.name === "talent_token");
+  const tokenFingerprint = tokenCookie
+    ? createHash("sha256").update(String(tokenCookie.value)).digest("hex").slice(0, 16)
+    : null;
   return {
     ok,
     anchors,
     missing: required.filter((n) => !names.includes(n)),
     expiresAt: earliest.length ? Math.min(...earliest) : null,
+    tokenFingerprint,
   };
 }
 

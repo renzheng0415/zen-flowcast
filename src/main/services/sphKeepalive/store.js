@@ -38,6 +38,16 @@ export function getConfig() {
   return normalizeKeepaliveConfig({ ...stored.config, ...secret });
 }
 
+/** 轻量读取借道换票策略（无需访问系统密钥存储，供 publish / stats-sync 判断是否允许自动换票） */
+export function getTalentBridgeMode() {
+  try {
+    const stored = read('config');
+    return normalizeKeepaliveConfig(stored.config || {}).talentBridge;
+  } catch (_) {
+    return 'off';
+  }
+}
+
 export function saveConfig(input) {
   const { apiToken, webhookUrl, ...config } = normalizeKeepaliveConfig(input);
   let secret;

@@ -17,8 +17,10 @@ export function normalizeKeepaliveConfig(raw = {}) {
     cloudBaseUrl: text(config.cloudBaseUrl),
     apiToken: text(config.apiToken),
     pollIntervalSec: bounded(config.pollIntervalSec, 30, 3600, 120),
-    // 借道换票：auto=自动换票 / observe=只记录状态不动作 / off=完全停用
-    talentBridge: choices(config.talentBridge, ['auto', 'observe', 'off'], 'auto'),
+    // 借道换票：off=默认停用自动换票（保留手动 probe-talent/revive）/ observe=只记录状态 / auto=自动换票
+    talentBridge: choices(config.talentBridge, ['auto', 'observe', 'off'], 'off'),
+    // 页面刷页心跳（小时）：0=默认关闭（实测对视频号 sessionid 续命无效，仅保留 auth_data 轻探针检测）
+    browserHeartbeatHours: bounded(config.browserHeartbeatHours, 0, 72, 0),
   };
 }
 

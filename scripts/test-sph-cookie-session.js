@@ -11,7 +11,7 @@ fs.mkdirSync(cache, { recursive: true });
 const outfile = path.join(cache, "sph-cookie-session-test.cjs");
 buildSync({ entryPoints: [path.join(root, "src/main/services/sphCookieSession.js")],
   bundle: true, platform: "node", format: "cjs", outfile });
-const { reconcileSphCookies } = require(outfile);
+const { reconcileSphCookies, readTalentCookiesMeta } = require(outfile);
 
 const old = { name: "sessionid", value: "fixture-old", domain: ".channels.weixin.qq.com", path: "/", hostOnly: false, secure: true, expirationDate: 2000000000 };
 const fresh = { name: "sessionid", value: "fixture-fresh", domain: "channels.weixin.qq.com", path: "/", hostOnly: true, secure: true, expirationDate: 2000001000 };
@@ -137,5 +137,26 @@ function fixture(initial, failOnce = false) {
   assert.strictEqual((await prepareSphAccountLoginSession({ partition: "persist:测试视频号", phone: "fixture" })).verified, true);
   assert.strictEqual(Array.from(consumer.jar.values()).find(c => c.name === "sessionid").value, "fixture-fresh");
   assert.strictEqual(requests, 2, "候选头和替换后的原生请求都必须被验证");
+
+  // readTalentCookiesMeta: 返回不可逆 tokenFingerprint，并过滤过期/空 cookie
+  const futureSec = Math.floor((Date.now() + 86400 * 1000) / 1000);
+  const pastSec = Math.floor((Date.now() - 3600 * 1000) / 1000);
+  const makeTalentCookies = (tokenValue, exp = futureSec) => [
+    { name: "talent_token", value: tokenValue, domain: "store.weixin.qq.com", path: "/", hostOnly: true, expirationDate: exp },
+    { name: "talent_rand", value: "rand-v1", domain: "store.weixin.qq.com", path: "/", hostOnly: true, expirationDate: exp },
+    { name: "talent_magic", value: "magic-v1", domain: "store.weixin.qq.com", path: "/", hostOnly: true, expirationDate: exp },
+  ];
+  const metaA = await readTalentCookiesMeta(fixture(makeTalentCookies("tok-alpha-secret")).ses);
+  assert.strictEqual(metaA.ok, true);
+  assert.strictEqual(typeof metaA.tokenFingerprint, "string");
+  assert.strictEqual(metaA.tokenFingerprint.length, 16);
+  assert.ok(!metaA.tokenFingerprint.includes("tok-alpha"), "指纹不得暴露明文 token");
+  const metaB = await readTalentCookiesMeta(fixture(makeTalentCookies("tok-beta-secret")).ses);
+  assert.strictEqual(metaB.ok, true);
+  assert.notStrictEqual(metaA.tokenFingerprint, metaB.tokenFingerprint, "新写入 talent_token 必须生成不同指纹");
+  const metaExpired = await readTalentCookiesMeta(fixture(makeTalentCookies("tok-old", pastSec)).ses);
+  assert.strictEqual(metaExpired.ok, false);
+  assert.strictEqual(metaExpired.tokenFingerprint, null);
+
   console.log("test-sph-cookie-session passed");
 })().catch(error => { console.error(error); process.exitCode = 1; });

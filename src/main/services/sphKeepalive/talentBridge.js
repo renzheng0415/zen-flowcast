@@ -25,6 +25,8 @@ import { createHash } from 'node:crypto';
 import { persistTalentCookies, readTalentCookiesMeta } from '../sphCookieSession.js';
 import { listAllAccountRecords } from '../accountLookup.js';
 import { buildAccountPartitionOf } from '../../../shared/accountIdentity.js';
+import { patchAccountStatus } from './store.js';
+import { extractBindErrCode, isTalentSessionRevokedResponse } from './keepaliveState.js';
 
 const CHANNELS_PLATFORM = 'https://channels.weixin.qq.com/platform';
 const TALENT_HOME = 'https://store.weixin.qq.com/talent/home';
@@ -100,11 +102,59 @@ function readAccountState(accountId) {
   return (all.accounts && all.accounts[accountId]) || {};
 }
 
+export function readTalentBridgeAccountState(accountId) {
+  if (!accountId) return {};
+  return readAccountState(accountId);
+}
+
 function writeAccountState(accountId, patch) {
+  if (!accountId) return;
   const all = readState();
   const accounts = all.accounts || {};
   accounts[accountId] = { ...(accounts[accountId] || {}), ...patch };
   writeState({ ...all, accounts });
+}
+
+function resolveAccountId(partition, accountId = '') {
+  if (accountId) return String(accountId);
+  if (!partition) return '';
+  return createHash('sha256').update(String(partition)).digest('hex').slice(0, 16);
+}
+
+/** 同步带货助手锚的服务端实测结果到 status.json（失败写状态不影响主流程） */
+function syncTalentAnchorStatus(accountId, { ok = false, meta = null, revoked = false, nowMs = Date.now() } = {}) {
+  if (!accountId) return;
+  try {
+    if (ok) {
+      patchAccountStatus(accountId, {
+        talentLoggedIn: true,
+        talentExpiresAt: (meta && meta.expiresAt) || null,
+        talentLastOkAt: nowMs,
+        talentVerifiedAt: nowMs,
+        talentTokenFingerprint: (meta && meta.tokenFingerprint) || null,
+        talentRevokedFingerprint: null,
+        talentRevokedAt: null,
+      });
+    } else if (revoked) {
+      patchAccountStatus(accountId, {
+        talentLoggedIn: false,
+        talentExpiresAt: (meta && meta.expiresAt) || null,
+        talentTokenFingerprint: (meta && meta.tokenFingerprint) || null,
+        talentRevokedFingerprint: (meta && meta.tokenFingerprint) || null,
+        talentRevokedAt: nowMs,
+      });
+    } else if (meta && !meta.ok) {
+      patchAccountStatus(accountId, {
+        talentLoggedIn: false,
+        talentExpiresAt: null,
+        talentTokenFingerprint: null,
+        talentRevokedFingerprint: null,
+        talentRevokedAt: null,
+      });
+    }
+  } catch (_) {
+    /* 状态写失败不影响主流程 */
+  }
 }
 
 /**
@@ -278,34 +328,49 @@ export async function reviveSphViaTalent({
   const done = (payload) => ({ ms: Date.now() - startedAt, ...payload });
 
   if (!partition) return done({ ok: false, result: 'no_partition' });
-  if (hasActivePublishTasks()) return done({ ok: false, result: 'publish_busy' });
+  const resolvedAccountId = resolveAccountId(partition, accountId);
+  const state = readAccountState(resolvedAccountId);
+  const currentFailures = Number(state.consecutiveFailures) || 0;
+  if (hasActivePublishTasks()) {
+    return done({ ok: false, result: 'publish_busy', consecutiveFailures: currentFailures });
+  }
 
-  const state = readAccountState(accountId);
   if (!force) {
     if (state.lastOkAt && Date.now() - state.lastOkAt < MIN_COOLDOWN_MS) {
-      return done({ ok: false, result: 'cooldown', lastOkAt: state.lastOkAt });
+      return done({
+        ok: false,
+        result: 'cooldown',
+        lastOkAt: state.lastOkAt,
+        consecutiveFailures: currentFailures,
+      });
     }
-    const failures = Number(state.consecutiveFailures) || 0;
-    if (failures >= FAIL_BACKOFF_THRESHOLD && state.lastFailAt && Date.now() - state.lastFailAt < FAIL_BACKOFF_MS) {
-      return done({ ok: false, result: 'backoff', consecutiveFailures: failures });
+    if (currentFailures >= FAIL_BACKOFF_THRESHOLD && state.lastFailAt && Date.now() - state.lastFailAt < FAIL_BACKOFF_MS) {
+      return done({ ok: false, result: 'backoff', consecutiveFailures: currentFailures });
     }
   }
 
-  if (!acquireLock()) return done({ ok: false, result: 'busy' });
+  if (!acquireLock()) return done({ ok: false, result: 'busy', consecutiveFailures: currentFailures });
 
   const ses = session.fromPartition(String(partition));
   let win = null;
   const recordFail = (result, extra = {}) => {
-    const failures = (Number(state.consecutiveFailures) || 0) + 1;
-    writeAccountState(accountId, { consecutiveFailures: failures, lastFailAt: Date.now(), lastResult: result, ...extra });
+    const failures = currentFailures + 1;
+    writeAccountState(resolvedAccountId, {
+      consecutiveFailures: failures,
+      lastFailAt: Date.now(),
+      lastResult: result,
+      ...extra,
+    });
+    return failures;
   };
 
   try {
     // 1) 锚是否在
     const meta = await readTalentCookiesMeta(ses);
     if (!meta.ok) {
-      recordFail('store_offline');
-      return done({ ok: false, result: 'store_offline', anchors: meta });
+      const failures = recordFail('store_offline');
+      syncTalentAnchorStatus(resolvedAccountId, { ok: false, meta });
+      return done({ ok: false, result: 'store_offline', anchors: meta, consecutiveFailures: failures });
     }
 
     await applyAccountProxyToSession({ electronSession: ses, partition, pt: '视频号' }).catch(() => {});
@@ -335,8 +400,22 @@ export async function reviveSphViaTalent({
     await sleep(1800);
     const landed = win.webContents.getURL();
     if (/login|passport/i.test(landed)) {
-      recordFail('store_offline');
-      return done({ ok: false, result: 'store_offline', finalUrl: hostOf(landed) });
+      const latestMeta = await readTalentCookiesMeta(ses).catch(() => meta);
+      const effectiveMeta = latestMeta.ok ? latestMeta : meta;
+      const now = Date.now();
+      const failures = recordFail('store_offline', {
+        revokedTokenFingerprint: effectiveMeta.tokenFingerprint || null,
+        revokedAt: now,
+      });
+      syncTalentAnchorStatus(resolvedAccountId, { ok: false, meta: effectiveMeta, revoked: true, nowMs: now });
+      return done({
+        ok: false,
+        result: 'store_offline',
+        finalUrl: hostOf(landed),
+        sessionRevoked: true,
+        tokenFingerprint: effectiveMeta.tokenFingerprint || null,
+        consecutiveFailures: failures,
+      });
     }
 
     // 顺手把新下发的 session cookie 补成持久 cookie
@@ -345,14 +424,41 @@ export async function reviveSphViaTalent({
     // 3) 站内取 finder + code（每步 ≥2s）
     const magic = await readMagicHeaders(win);
     const bind = await inPageJson(win, API_BIND_CHANNELS, magic.headers);
-    if (!bind || bind.status !== 200) {
-      recordFail('bind_channels_failed', { bindStatus: bind && bind.status });
-      return done({ ok: false, result: 'bind_channels_failed', status: bind && bind.status });
+    const bindErrCode = extractBindErrCode(bind);
+    const revoked = isTalentSessionRevokedResponse(bind);
+    if (!bind || bind.status !== 200 || revoked) {
+      const latestMeta = revoked ? await readTalentCookiesMeta(ses).catch(() => meta) : meta;
+      const effectiveMeta = latestMeta.ok ? latestMeta : meta;
+      const now = Date.now();
+      const failures = recordFail('bind_channels_failed', {
+        bindStatus: bind && bind.status,
+        bindErrCode,
+        ...(revoked
+          ? { revokedTokenFingerprint: effectiveMeta.tokenFingerprint || null, revokedAt: now }
+          : {}),
+      });
+      if (revoked) {
+        syncTalentAnchorStatus(resolvedAccountId, { ok: false, meta: effectiveMeta, revoked: true, nowMs: now });
+      }
+      return done({
+        ok: false,
+        result: 'bind_channels_failed',
+        status: bind && bind.status,
+        errCode: bindErrCode,
+        sessionRevoked: revoked,
+        tokenFingerprint: effectiveMeta.tokenFingerprint || null,
+        consecutiveFailures: failures,
+      });
     }
     const picked = pickFinder(bind.json, magic.localFinder, phone || partition);
     if (!picked.picked || !picked.picked.finderUsername) {
-      recordFail('no_finder');
-      return done({ ok: false, result: 'no_finder', finderCount: picked.list.length });
+      const failures = recordFail('no_finder');
+      return done({
+        ok: false,
+        result: 'no_finder',
+        finderCount: picked.list.length,
+        consecutiveFailures: failures,
+      });
     }
 
     await sleep(2100);
@@ -366,13 +472,14 @@ export async function reviveSphViaTalent({
     const code =
       codeJson.code || codeJson.token || (codeJson.data && (codeJson.data.code || codeJson.data.token)) || null;
     if (!code || (codeRes && codeRes.status !== 200)) {
-      recordFail('code_failed', { codeStatus: codeRes && codeRes.status });
+      const failures = recordFail('code_failed', { codeStatus: codeRes && codeRes.status });
       return done({
         ok: false,
         result: 'code_failed',
         status: codeRes && codeRes.status,
         errCode: codeJson.errCode != null ? codeJson.errCode : codeJson.respStatusCode ?? null,
         finder: maskValue(finder).masked,
+        consecutiveFailures: failures,
       });
     }
 
@@ -391,13 +498,14 @@ export async function reviveSphViaTalent({
     }
 
     if (!verdict || !verdict.ok || verdict.loggedIn !== true) {
-      recordFail('auth_still_invalid', { lastErrCode: verdict && verdict.errCode });
+      const failures = recordFail('auth_still_invalid', { lastErrCode: verdict && verdict.errCode });
       return done({
         ok: false,
         result: 'auth_still_invalid',
         errCode: verdict && verdict.errCode != null ? verdict.errCode : null,
         finder: maskValue(finder).masked,
         codeLen: maskValue(code).len,
+        consecutiveFailures: failures,
       });
     }
 
@@ -408,13 +516,18 @@ export async function reviveSphViaTalent({
       await Promise.resolve(ses.flushStorageData());
     } catch (_) {}
 
+    const latestMeta = await readTalentCookiesMeta(ses).catch(() => meta);
+    const effectiveMeta = latestMeta.ok ? latestMeta : meta;
     const now = Date.now();
-    writeAccountState(accountId, {
+    writeAccountState(resolvedAccountId, {
       consecutiveFailures: 0,
       lastFailAt: state.lastFailAt || 0,
       lastOkAt: now,
       lastResult: 'ok',
+      revokedTokenFingerprint: null,
+      revokedAt: null,
     });
+    syncTalentAnchorStatus(resolvedAccountId, { ok: true, meta: effectiveMeta, nowMs: now });
 
     return done({
       ok: true,
@@ -422,10 +535,17 @@ export async function reviveSphViaTalent({
       finder: maskValue(finder).masked,
       codeLen: maskValue(code).len,
       sessionidIssuedAt: now,
+      tokenFingerprint: effectiveMeta.tokenFingerprint || null,
+      consecutiveFailures: 0,
     });
   } catch (error) {
-    recordFail('error', { lastError: String((error && error.message) || error).slice(0, 120) });
-    return done({ ok: false, result: 'error', error: String((error && error.message) || error).slice(0, 120) });
+    const failures = recordFail('error', { lastError: String((error && error.message) || error).slice(0, 120) });
+    return done({
+      ok: false,
+      result: 'error',
+      error: String((error && error.message) || error).slice(0, 120),
+      consecutiveFailures: failures,
+    });
   } finally {
     try {
       if (win && !win.isDestroyed()) win.destroy();
@@ -437,12 +557,16 @@ export async function reviveSphViaTalent({
 /**
  * 只读体检：不换票，只验证锚 + getBindChannelList（供 cli keepalive probe-talent 用）。
  */
-export async function probeTalentBridge({ partition, phone = '' } = {}) {
+export async function probeTalentBridge({ partition, accountId = '', phone = '' } = {}) {
   const startedAt = Date.now();
   if (!partition) return { ok: false, result: 'no_partition', ms: 0 };
+  const resolvedAccountId = resolveAccountId(partition, accountId);
   const ses = session.fromPartition(String(partition));
   const meta = await readTalentCookiesMeta(ses);
-  if (!meta.ok) return { ok: false, result: 'store_offline', anchors: meta, ms: Date.now() - startedAt };
+  if (!meta.ok) {
+    syncTalentAnchorStatus(resolvedAccountId, { ok: false, meta });
+    return { ok: false, result: 'store_offline', anchors: meta, ms: Date.now() - startedAt };
+  }
 
   await applyAccountProxyToSession({ electronSession: ses, partition, pt: '视频号' }).catch(() => {});
   let win = null;
@@ -469,22 +593,46 @@ export async function probeTalentBridge({ partition, phone = '' } = {}) {
     await loadUrl(win, TALENT_HOME);
     await sleep(1500);
     if (/login|passport/i.test(win.webContents.getURL())) {
-      return { ok: false, result: 'store_offline', anchors: meta, ms: Date.now() - startedAt };
+      const latestMeta = await readTalentCookiesMeta(ses).catch(() => meta);
+      const effectiveMeta = latestMeta.ok ? latestMeta : meta;
+      const now = Date.now();
+      syncTalentAnchorStatus(resolvedAccountId, { ok: false, meta: effectiveMeta, revoked: true, nowMs: now });
+      return {
+        ok: false,
+        result: 'store_offline',
+        sessionRevoked: true,
+        anchors: effectiveMeta,
+        ms: Date.now() - startedAt,
+      };
     }
     const magic = await readMagicHeaders(win);
     const bind = await inPageJson(win, API_BIND_CHANNELS, magic.headers);
+    const bindErrCode = extractBindErrCode(bind);
+    const revoked = isTalentSessionRevokedResponse(bind);
+    const ok = Boolean(bind && bind.status === 200 && !revoked);
+    const latestMeta = await readTalentCookiesMeta(ses).catch(() => meta);
+    const effectiveMeta = latestMeta.ok ? latestMeta : meta;
+    const now = Date.now();
+    if (ok) {
+      writeAccountState(resolvedAccountId, {
+        lastProbeOkAt: now,
+        revokedTokenFingerprint: null,
+        revokedAt: null,
+      });
+      syncTalentAnchorStatus(resolvedAccountId, { ok: true, meta: effectiveMeta, nowMs: now });
+    } else if (revoked) {
+      syncTalentAnchorStatus(resolvedAccountId, { ok: false, meta: effectiveMeta, revoked: true, nowMs: now });
+    }
     const picked = pickFinder(bind && bind.json, magic.localFinder, phone || partition);
     return {
-      ok: Boolean(bind && bind.status === 200),
-      result: bind && bind.status === 200 ? 'ok' : 'bind_channels_failed',
+      ok,
+      result: ok ? 'ok' : 'bind_channels_failed',
       status: bind && bind.status,
-      errCode:
-        bind && bind.json && (bind.json.errCode != null || bind.json.respStatusCode != null)
-          ? bind.json.errCode ?? bind.json.respStatusCode
-          : null,
+      errCode: bindErrCode,
+      sessionRevoked: revoked,
       finderCount: picked.list.length,
       finder: picked.picked ? maskValue(picked.picked.finderUsername).masked : null,
-      anchors: meta,
+      anchors: effectiveMeta,
       talentMagicReadable: magic.meta.readable.includes('talent_magic'),
       ms: Date.now() - startedAt,
     };

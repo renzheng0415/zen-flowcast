@@ -11,6 +11,7 @@ import { findAccountRecordFlexible, resolveTaskPartition } from "../services/acc
 import { legacyPhoneGroup } from "../../shared/accountIdentity.js";
 import { createHash } from "node:crypto";
 import { reviveSphViaTalent } from "../services/sphKeepalive/talentBridge.js";
+import { getTalentBridgeMode } from "../services/sphKeepalive/store.js";
 
 const normalizeTitle = (s) =>
   String(s || "").replace(/[\u200B-\u200D\uFEFF]/g, "").trim();
@@ -39,8 +40,8 @@ export async function runStatsCli({ action, platform, phone, title }) {
         const raw = (firstError && firstError.message) || String(firstError);
         const notLoggedIn =
           (firstError && firstError.code === "NOT_LOGGED_IN") || /^NOT_LOGGED_IN:/.test(raw);
-        // 视频号掉线先借道换票一次再重试，避免 21:12 的定时采集直接失败
-        if (platform === "视频号" && notLoggedIn) {
+        // 视频号掉线且显式启用 talentBridge=auto 时，先借道换票一次再重试
+        if (platform === "视频号" && notLoggedIn && getTalentBridgeMode() === "auto") {
           const accountId = createHash("sha256").update(String(partition)).digest("hex").slice(0, 16);
           const revived = await reviveSphViaTalent({
             partition,
