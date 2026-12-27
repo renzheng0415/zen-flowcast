@@ -150,7 +150,11 @@ Map user intent to CLI args:
 - `--bt2`: legacy compatibility; short title for 视频号, description for other platforms
 - `--tags`, `--bq`: video tags（space-separated; `#` prefix semantics vary per platform)
 - `--address`: location field (Baidu use case)
+- `--cover`: custom cover image path（抖音 / 快手 / 视频号 / 小红书生效；小红书支持自定义上传封面并回读确认）
 - `--publish-at`: one-time scheduled publish time, format `YYYY-MM-DD HH:mm:ss`
+- `--schedule-mode`: `platform | local`（抖音 / 视频号 / 小红书配合 `--publish-at` 默认走平台原生预约，小红书预约窗口为未来 1 小时～14 天；传 `local` 改为本机到点发布）
+- `--draft`: save as platform draft instead of publishing directly（小红书点击「暂存离开」保存草稿；不能与 `--publish-at` 同时使用）
+- `--xhs-minitool`: 小红书挂载小工具名称（创作者中心「添加小工具」列表中可见名称，如 `啵啵玩具盒`；仅小红书生效，其他平台忽略）
 - `--show`: show automation window
 - `--no-close-window`: keep window open when `--show` is enabled
 
@@ -177,6 +181,7 @@ Rules:
 3. If MatrixMedia is closed and misses the time, the next startup marks the task as `expired`; do not auto-republish expired tasks.
 4. Failed or expired scheduled tasks can be republished from GUI history because the record stores the real file path, platform, account, title, short title, tags, and address.
 5. If `--publish-at` is in the past or uses an invalid format, treat it as an argument error and ask the user for a future time.
+6. 抖音 / 视频号 / 小红书配合 `--publish-at` 默认提交平台原生预约（`--schedule-mode platform`，其中小红书要求在未来 1 小时～14 天内）；如需强制本机到点发布，显式传 `--schedule-mode local`。`--publish-at` 与 `--draft` 互斥。
 
 ## Per-Platform Field Semantics
 
@@ -257,7 +262,7 @@ matrixmedia cli accounts [options]
 
 Key flags:
 
-- `-p, --platform <id>`: filter by platform (`dy|tt|ks|blbl|bjh|sph`).
+- `-p, --platform <id>`: filter by platform (`dy|tt|ks|blbl|bjh|sph|xhs`).
 - `--phone <id>`: filter by full phone string stored in the account tree.
 - `--logged-in` / `--logged-out`: keep only one side (mutually exclusive).
 - `--json`: machine-readable output (objects with `phone/pt/partition/loggedIn/reason/expireAt/createdAt`).
@@ -271,6 +276,7 @@ Rules used per platform (cookie in the persist partition for that site):
 - 番茄视频 → `sessionid`
 - 哔哩哔哩 → `SESSDATA`
 - 快手 → `userId`
+- 小红书 → `web_session`（新版创作者/主站登录态主 cookie，同时兼容旧版创作者 SSO 4 件套）
 
 Expired cookies report `loggedIn: false` with reason `cookie 已过期`.
 

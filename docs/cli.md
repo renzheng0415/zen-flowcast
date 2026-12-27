@@ -113,7 +113,7 @@ zen-flowcast.exe cli publish -p dy --phone 13800138000 -f C:\video.mp4 -t "标�
 | `--show`                   | 当前 CLI 会忽略，仍后台运行                                                |
 | `--no-close-window`        | CLI 下无效，仅与 GUI 显示窗口场景有关                                      |
 | `--draft`                  | 保存到平台草稿箱，不直接发布                                               |
-| `--cover`                  | 自定义封面图片路径（抖音 / 快手 / 视频号生效；竖封面 3:4 比例最佳，抖音横封面基于竖封面自动生成；视频号仅收 jpg/png）。单文件模式传绝对路径；`--dir` 批量模式下全局覆盖 xlsx「封面」列，未传时用 xlsx 每行的「封面」列（相对路径相对视频目录解析，路径无效跳过该行） |
+| `--cover`                  | 自定义封面图片路径（抖音 / 快手 / 视频号 / 小红书生效；竖封面 3:4 比例最佳，抖音横封面基于竖封面自动生成；视频号仅收 jpg/png）。单文件模式传绝对路径；`--dir` 批量模式下全局覆盖 xlsx「封面」列，未传时用 xlsx 每行的「封面」列（相对路径相对视频目录解析，路径无效跳过该行） |
 | `--sph-product-id`         | 视频号商品上架快捷参数（商品编号）；其他平台忽略 |
 | `--sph-drama-id` | 视频号小程序短剧挂载快捷参数（**短剧名称**，如 `泳陷错恋`）；其他平台忽略                           |
 | `--sph-series-id` | 视频号剧集挂载快捷参数（**剧集名称**，视频号原生剧集）；其他平台忽略                           |
@@ -125,6 +125,7 @@ zen-flowcast.exe cli publish -p dy --phone 13800138000 -f C:\video.mp4 -t "标�
 | `--ks-product-name`        | 快手商品挂车快捷参数（**货架中已存在的商品完整名称**，不是商品 ID——发布页按名称搜索）。等价于 `--ks-link-type product --ks-link-value <名称>`。其他平台忽略 |
 | `--ks-link-type`           | 快手链接类型：`none` / `product` |
 | `--ks-link-value`          | 快手链接值：货架商品完整名称 |
+| `--xhs-minitool`           | 小红书挂载小工具（创作者中心「添加小工具」列表中可见名称，如 `啵啵玩具盒`）；其他平台忽略 |
 
 完整说明请执行：
 
@@ -301,4 +302,4 @@ zen-flowcast cli review --days 30 --platform sph --format md
 
 `review` 支持 `--group`、`--source`、`--format md|csv|json` 和 `--out`。`--source` 指向用于只读复盘的统计根目录。`--out` 写入一个新文件。
 
-抖音和视频号的视频 `publish --publish-at` 默认提交平台预约；`--schedule-mode local` 使用本机调度。其他平台保留本机调度。`--guard-config` 读取外部 JSON 内容规则，示例见 [配置](content-guard.example.json)。本机到点任务需要应用运行。
+抖音、视频号和小红书的视频 `publish --publish-at` 默认提交平台预约；`--schedule-mode local` 使用本机调度。其他平台保留本机调度。`--guard-config` 读取外部 JSON 内容规则，示例见 [配置](content-guard.example.json)。本机到点任务需要应用运行。
