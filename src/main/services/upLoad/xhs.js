@@ -209,29 +209,60 @@ async function selectXhsCreativeStatement(page, data) {
 }
 
 async function clickElementById(page, elementId, label = "") {
+  // 优先用 scrollIntoView + boundingBox + page.mouse.click，避免 Electron 24 下
+  // page.click 在 fixed 弹窗（如封面编辑器）里偶发卡死在 scrollIntoViewIfNeeded。
+  if (page.mouse && typeof page.mouse.click === "function") {
+    try {
+      const rect = await page.evaluate(
+        "(function(id){" +
+          "var el=document.getElementById(id);" +
+          "if(!el)return null;" +
+          "el.scrollIntoView({block:'center',inline:'center'});" +
+          "var r=el.getBoundingClientRect();" +
+          "return {x:r.left+r.width/2,y:r.top+r.height/2,w:r.width,h:r.height};" +
+          "})(" +
+          JSON.stringify(elementId) +
+          ")"
+      );
+      if (rect && rect.w > 0 && rect.h > 0) {
+        if (typeof page.mouse.move === "function") {
+          await page.mouse.move(rect.x, rect.y, { steps: 3 });
+        }
+        await page.mouse.click(rect.x, rect.y, { delay: 60 });
+        return;
+      }
+    } catch (e) {
+      console.warn(
+        `[xhs] page.mouse.click ${label || elementId} 失败，改用 page.click/DOM 事件:`,
+        e?.message || e
+      );
+    }
+  }
   try {
-    await page.click("#" + elementId, { delay: 80 });
-    return;
+    if (typeof page.click === "function") {
+      await page.click("#" + elementId, { delay: 80 });
+      return;
+    }
   } catch (e) {
     console.warn(
       `[xhs] page.click ${label || elementId} 失败，改用 DOM 鼠标事件:`,
       e?.message || e
     );
-    await page.evaluate(
-      "(function(id){" +
-        "var el=document.getElementById(id);" +
-        "if(!el)return;" +
-        "el.scrollIntoView({block:'center',inline:'center'});" +
-        "var r=el.getBoundingClientRect();" +
-        "var o={bubbles:true,cancelable:true,view:window,clientX:r.left+r.width/2,clientY:r.top+r.height/2,button:0};" +
-        "el.dispatchEvent(new MouseEvent('mousedown',o));" +
-        "el.dispatchEvent(new MouseEvent('mouseup',o));" +
-        "el.dispatchEvent(new MouseEvent('click',o));" +
-        "})(" +
-        JSON.stringify(elementId) +
-        ")"
-    );
   }
+  await page.evaluate(
+    "(function(id){" +
+      "var el=document.getElementById(id);" +
+      "if(!el)return;" +
+      "el.scrollIntoView({block:'center',inline:'center'});" +
+      "var r=el.getBoundingClientRect();" +
+      "var o={bubbles:true,cancelable:true,view:window,clientX:r.left+r.width/2,clientY:r.top+r.height/2,button:0};" +
+      "el.dispatchEvent(new MouseEvent('mousedown',o));" +
+      "el.dispatchEvent(new MouseEvent('mouseup',o));" +
+      "el.dispatchEvent(new MouseEvent('click',o));" +
+      "})(" +
+      JSON.stringify(elementId) +
+      ")"
+  );
 }
 
 async function dismissXhsCoverTooltip(page) {

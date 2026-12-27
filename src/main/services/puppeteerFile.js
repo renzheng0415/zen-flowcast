@@ -691,6 +691,7 @@ async function doUpload(data, transport, queueDone, runtimeTask) {
           nodeIntegration: false,
           contextIsolation: true,
           devTools: true,
+          backgroundThrottling: false,
         },
       });
       activeWin = win;
