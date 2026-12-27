@@ -1,9 +1,11 @@
+import fs from "fs";
 import path from "path";
 import {
   readPageUrl,
   replyPublishFailure,
   replyPublishOutcome,
 } from "./publishOutcome.js";
+import { normalizeCoverForUpload } from "../coverCompat.js";
 import {
   isCreativeStatementNone,
   resolveXhsCreativeStatementLabel,
@@ -206,49 +208,75 @@ async function selectXhsCreativeStatement(page, data) {
   }
 }
 
-async function closeCheckedXhsPkCoverSwitch(page) {
-  const switchId = await page.evaluate(
-    "(function(){" +
-      "var input=document.querySelector('.pk-cover-title-wrapper input[type=\"checkbox\"]');" +
-      "if(!input||!input.checked)return '';" +
-      "var id='__xhs_pk_cover_switch_'+Date.now();" +
-      "input.setAttribute('id',id);" +
-      "return id;" +
-      "})()"
-  );
-  if (!switchId) {
-    console.log("[xhs] PK封面开关未开启，无需关闭");
-    return;
-  }
-
+async function clickElementById(page, elementId, label = "") {
   try {
-    await page.click("#" + switchId, { delay: 80 });
+    await page.click("#" + elementId, { delay: 80 });
+    return;
   } catch (e) {
-    console.warn("[xhs] page.click 关闭PK封面失败，DOM 派发:", e?.message || e);
+    console.warn(
+      `[xhs] page.click ${label || elementId} 失败，改用 DOM 鼠标事件:`,
+      e?.message || e
+    );
     await page.evaluate(
       "(function(id){" +
         "var el=document.getElementById(id);" +
         "if(!el)return;" +
+        "el.scrollIntoView({block:'center',inline:'center'});" +
         "var r=el.getBoundingClientRect();" +
         "var o={bubbles:true,cancelable:true,view:window,clientX:r.left+r.width/2,clientY:r.top+r.height/2,button:0};" +
         "el.dispatchEvent(new MouseEvent('mousedown',o));" +
         "el.dispatchEvent(new MouseEvent('mouseup',o));" +
         "el.dispatchEvent(new MouseEvent('click',o));" +
         "})(" +
-        JSON.stringify(switchId) +
+        JSON.stringify(elementId) +
         ")"
     );
   }
+}
+
+async function dismissXhsCoverTooltip(page) {
+  try {
+    await page.evaluate(
+      "(function(){" +
+        "var els=document.querySelectorAll('button,span,div');" +
+        "for(var i=0;i<els.length;i++){" +
+        "var t=(els[i].textContent||'').replace(/\\s+/g,'').trim();" +
+        "if(t==='我知道了'){var r=els[i].getBoundingClientRect();if(r.width>0&&r.height>0){els[i].click();return true;}}" +
+        "}" +
+        "return false;" +
+        "})()"
+    );
+  } catch (_) {}
+}
+
+export async function closeCheckedXhsPkCoverSwitch(page) {
+  const switchInfo = await page.evaluate(
+    "(function(){" +
+      "var input=document.querySelector('.pk-cover-panel input[type=\"checkbox\"], .pk-cover-title-wrapper input[type=\"checkbox\"]');" +
+      "if(!input||!input.checked)return null;" +
+      "var ts=Date.now();" +
+      "var inId='__xhs_pk_in_'+ts;" +
+      "input.setAttribute('id',inId);" +
+      "var sw=input.closest('.d-switch')||input;" +
+      "var clickId='__xhs_pk_sw_'+ts;" +
+      "sw.setAttribute('id',clickId);" +
+      "return {inId:inId,clickId:clickId};" +
+      "})()"
+  );
+  if (!switchInfo) {
+    console.log("[xhs] PK封面开关未开启，无需关闭");
+    return false;
+  }
+
+  await clickElementById(page, switchInfo.clickId, "PK封面开关");
   await page.waitForTimeout(300);
 
   const stillChecked = await page.evaluate(
     "(function(id){" +
-      "var el=document.getElementById(id);" +
-      "if(!el)return false;" +
-      "var input=el.matches('input[type=\"checkbox\"]')?el:el.querySelector('input[type=\"checkbox\"]');" +
+      "var input=document.getElementById(id);" +
       "return !!(input&&input.checked);" +
       "})(" +
-      JSON.stringify(switchId) +
+      JSON.stringify(switchInfo.inId) +
       ")"
   );
   if (stillChecked) {
@@ -256,6 +284,520 @@ async function closeCheckedXhsPkCoverSwitch(page) {
   } else {
     console.log("[xhs] 已关闭PK封面开关");
   }
+  return !stillChecked;
+}
+
+export async function uploadXhsCustomCover(page, coverPath) {
+  if (!coverPath) return false;
+  const resolvedInput = path.resolve(coverPath);
+  if (!fs.existsSync(resolvedInput)) {
+    throw new Error(`小红书封面文件不存在: ${resolvedInput}`);
+  }
+  const normalizedCover = await normalizeCoverForUpload(resolvedInput);
+  await dismissXhsCoverTooltip(page);
+
+  // 等封面预览区就绪（出现默认抽帧图 background-image）
+  await pollPageUntil(
+    page,
+    "(function(){" +
+      "var box=document.querySelector('.default--ai-cover-layout')||document.querySelector('.cover-plugin-preview .default');" +
+      "if(!box)return false;" +
+      "var r=box.getBoundingClientRect();" +
+      "if(r.width<=0||r.height<=0)return false;" +
+      "var bg=getComputedStyle(box).backgroundImage||'';" +
+      "return bg.indexOf('url(')!==-1;" +
+      "})()",
+    WAIT_SELECTOR_APPEAR_MS
+  );
+
+  const coverMeta = await page.evaluate(
+    "(function(){" +
+      "var box=document.querySelector('.default--ai-cover-layout')||document.querySelector('.cover-plugin-preview .default');" +
+      "if(!box)return null;" +
+      "box.scrollIntoView({block:'center',inline:'center'});" +
+      "var r=box.getBoundingClientRect();" +
+      "return {bg:getComputedStyle(box).backgroundImage||'',x:r.left+r.width/2,y:r.top+r.height/2};" +
+      "})()"
+  );
+  if (!coverMeta) {
+    throw new Error("未找到小红书封面预览容器");
+  }
+  const bgBefore = coverMeta.bg;
+
+  // 鼠标移入封面区域，触发 hover 浮层「编辑封面」显示
+  if (page.mouse && typeof page.mouse.move === "function") {
+    await page.mouse.move(coverMeta.x, coverMeta.y, { steps: 4 });
+  }
+  await page.waitForTimeout(500);
+
+  const entryBox = await page.evaluate(
+    "(function(){" +
+      "var el=document.querySelector('.cover-edit-entry');" +
+      "if(!el)return null;" +
+      "var r=el.getBoundingClientRect();" +
+      "if(r.width<=0||r.height<=0)return null;" +
+      "return {x:r.left+r.width/2,y:r.top+r.height/2};" +
+      "})()"
+  );
+  if (entryBox && page.mouse && typeof page.mouse.click === "function") {
+    await page.mouse.click(entryBox.x, entryBox.y, { delay: 60 });
+  } else {
+    await page.evaluate(
+      "(function(){" +
+        "var el=document.querySelector('.cover-edit-entry')||document.querySelector('.default--ai-cover-layout');" +
+        "if(el)el.click();" +
+        "})()"
+    );
+  }
+
+  // 等封面弹窗与图片上传 file input 出现
+  const coverInputSelector =
+    ".cover-modal input[type='file'][accept*='image'], .main-cover-editor-modal input[type='file'][accept*='image'], .upload-btn input[type='file'][accept*='image']";
+  await page.waitForSelector(coverInputSelector, {
+    timeout: WAIT_SELECTOR_APPEAR_MS,
+  });
+  const coverInput = await page.$(coverInputSelector);
+  if (!coverInput) {
+    throw new Error("未找到小红书自定义封面上传 input");
+  }
+  await coverInput.uploadFile(path.resolve(normalizedCover));
+  console.log("[xhs] 已注入自定义封面文件:", normalizedCover);
+
+  // 等待封面上传缩略图出现及「完成」按钮可用
+  try {
+    await pollPageUntil(
+      page,
+      "(function(){" +
+        "var modal=document.querySelector('.cover-modal, .main-cover-editor-modal');" +
+        "if(!modal)return false;" +
+        "var hasThumb=!!modal.querySelector('.uploaded-thumbnail');" +
+        "var btns=modal.querySelectorAll('button');" +
+        "var okReady=false;" +
+        "for(var i=0;i<btns.length;i++){" +
+        "var t=(btns[i].textContent||'').replace(/\\s+/g,'').trim();" +
+        "if((t==='完成'||t==='确定')&&!btns[i].disabled){okReady=true;break;}" +
+        "}" +
+        "return hasThumb&&okReady;" +
+        "})()",
+      15 * 1000
+    );
+  } catch (_) {
+    await page.waitForTimeout(2500);
+  }
+  await page.waitForTimeout(1000);
+
+  const confirmBtnId = await page.evaluate(
+    "(function(){" +
+      "var modal=document.querySelector('.cover-modal, .main-cover-editor-modal');" +
+      "if(!modal)return '';" +
+      "var btns=modal.querySelectorAll('button');" +
+      "for(var i=0;i<btns.length;i++){" +
+      "var t=(btns[i].textContent||'').replace(/\\s+/g,'').trim();" +
+      "if((t==='完成'||t==='确定')&&!btns[i].disabled){" +
+      "var id='__xhs_cover_ok_'+Date.now();" +
+      "btns[i].setAttribute('id',id);" +
+      "return id;" +
+      "}" +
+      "}" +
+      "return '';" +
+      "})()"
+  );
+  if (!confirmBtnId) {
+    throw new Error("小红书封面弹窗中未找到可用的「完成」按钮");
+  }
+  await clickElementById(page, confirmBtnId, "封面完成按钮");
+
+  // 确认弹窗关闭且封面预览区背景图发生变化
+  try {
+    await pollPageUntil(
+      page,
+      "(function(prevBg){" +
+        "var modal=document.querySelector('.cover-modal, .main-cover-editor-modal');" +
+        "if(modal&&modal.getBoundingClientRect().width>100)return false;" +
+        "var box=document.querySelector('.default--ai-cover-layout')||document.querySelector('.cover-plugin-preview .default');" +
+        "if(!box)return false;" +
+        "var cur=getComputedStyle(box).backgroundImage||'';" +
+        "return cur.indexOf('url(')!==-1&&cur!==prevBg;" +
+        "})(" +
+        JSON.stringify(bgBefore) +
+        ")",
+      20 * 1000
+    );
+  } catch (_) {
+    throw new Error("小红书自定义封面确认后预览图未更新，已中止发布");
+  }
+  console.log("[xhs] 自定义封面已上传并确认生效");
+  await page.waitForTimeout(1500);
+  return true;
+}
+
+export async function selectXhsMinitool(page, minitoolName) {
+  const target = String(minitoolName || "").trim();
+  if (!target) return false;
+  console.log("[xhs] 准备挂载小工具:", target);
+
+  const triggerId = await page.evaluate(
+    "(function(){" +
+      "var sel=document.querySelector('.apps-card-select .d-select')||document.querySelector('.apps-card-wrapper .d-select');" +
+      "if(!sel)return '';" +
+      "sel.scrollIntoView({block:'center',inline:'center'});" +
+      "var id='__xhs_minitool_trigger_'+Date.now();" +
+      "sel.setAttribute('id',id);" +
+      "return id;" +
+      "})()"
+  );
+  if (!triggerId) {
+    throw new Error("小红书发布页未找到「添加小工具」入口");
+  }
+
+  await clickElementById(page, triggerId, "添加小工具下拉");
+  await page.waitForTimeout(1000);
+
+  const findAndMarkOption = async () =>
+    page.evaluate(
+      "(function(query){" +
+        "var norm=function(s){return String(s||'').replace(/\\s+/g,'').trim();};" +
+        "var q=norm(query);" +
+        "var wrappers=document.querySelectorAll('.d-options-wrapper');" +
+        "var exactEl=null, fuzzyEl=null;" +
+        "for(var w=0;w<wrappers.length;w++){" +
+        "var wr=wrappers[w].getBoundingClientRect();" +
+        "if(wr.width<=0||wr.height<=0)continue;" +
+        "var items=wrappers[w].querySelectorAll('.d-grid-item');" +
+        "for(var i=0;i<items.length;i++){" +
+        "var item=items[i];" +
+        "var info=item.querySelector('.apps-info');" +
+        "if(!info)continue;" +
+        "var titleEl=info.firstElementChild;" +
+        "var titleText=norm(titleEl?titleEl.textContent:info.textContent);" +
+        "var fullText=norm(info.textContent);" +
+        "if(titleText===q){exactEl=item;break;}" +
+        "if(!fuzzyEl&&fullText.indexOf(q)!==-1){fuzzyEl=item;}" +
+        "}" +
+        "if(exactEl)break;" +
+        "}" +
+        "var hit=exactEl||fuzzyEl;" +
+        "if(!hit)return '';" +
+        "hit.scrollIntoView({block:'center',inline:'center'});" +
+        "var id='__xhs_minitool_opt_'+Date.now();" +
+        "hit.setAttribute('id',id);" +
+        "return id;" +
+        "})(" +
+        JSON.stringify(target) +
+        ")"
+    );
+
+  let optId = "";
+  try {
+    await pollPageUntil(
+      page,
+      "(function(){" +
+        "var ws=document.querySelectorAll('.d-options-wrapper');" +
+        "for(var i=0;i<ws.length;i++){" +
+        "var r=ws[i].getBoundingClientRect();" +
+        "if(r.width>0&&r.height>20&&ws[i].querySelector('.apps-info'))return true;" +
+        "}" +
+        "return false;" +
+        "})()",
+      8000
+    );
+    optId = await findAndMarkOption();
+  } catch (_) {
+    optId = "";
+  }
+
+  // 列表中未直接展示时尝试在下拉搜索框输入名称过滤
+  if (!optId) {
+    const typed = await page.evaluate(
+      "(function(){" +
+        "var inp=document.querySelector('.apps-card-select input');" +
+        "if(!inp)return false;" +
+        "inp.focus();" +
+        "return true;" +
+        "})()"
+    );
+    if (typed && page.keyboard && typeof page.keyboard.type === "function") {
+      await page.keyboard.type(target, { delay: 60 });
+      await page.waitForTimeout(2000);
+      optId = await findAndMarkOption();
+    }
+  }
+
+  if (!optId) {
+    throw new Error(`小红书「添加小工具」列表中未找到「${target}」`);
+  }
+
+  await clickElementById(page, optId, `小工具选项 ${target}`);
+  await page.waitForTimeout(800);
+
+  const selectedText = await page.evaluate(
+    "(function(){" +
+      "var wrap=document.querySelector('.apps-card-wrapper');" +
+      "if(!wrap)return '';" +
+      "return (wrap.innerText||wrap.textContent||'').replace(/\\s+/g,' ').trim();" +
+      "})()"
+  );
+  if (!selectedText || selectedText === "添加小工具" || selectedText.indexOf(target) === -1) {
+    throw new Error(
+      `小红书小工具「${target}」回读校验失败（当前显示：${selectedText || "空"}）`
+    );
+  }
+  console.log("[xhs] 已挂载小工具并回读确认:", selectedText);
+  return true;
+}
+
+export async function detectXhsVerificationGate(page) {
+  try {
+    return await page.evaluate(
+      "(function(){" +
+        "var text=(document.body&&(document.body.innerText||document.body.textContent))||'';" +
+        "var hit=text.match(/扫码验证身份|扫码验证|安全验证|身份验证|滑块验证|短信验证/);" +
+        "if(!hit)return '';" +
+        "var modals=document.querySelectorAll('.d-modal,[role=\"dialog\"],[class*=\"verify\" i],[class*=\"captcha\" i],[class*=\"qrcode\" i]');" +
+        "for(var i=0;i<modals.length;i++){" +
+        "var r=modals[i].getBoundingClientRect();" +
+        "if(r.width>120&&r.height>120){" +
+        "var mt=(modals[i].innerText||modals[i].textContent||'');" +
+        "var mh=mt.match(/扫码验证身份|扫码验证|安全验证|身份验证|滑块验证|短信验证/);" +
+        "if(mh)return mh[0];" +
+        "}" +
+        "}" +
+        "return text.indexOf('二维码1分钟失效')!==-1?'扫码验证':'';" +
+        "})()"
+    );
+  } catch (_) {
+    return "";
+  }
+}
+
+function pad2(n) {
+  return String(n).padStart(2, "0");
+}
+
+export async function readXhsScheduleState(page) {
+  return page.evaluate(
+    "(function(){" +
+      "var wrap=document.querySelector('.post-time-wrapper');" +
+      "var cb=wrap?wrap.querySelector('input[type=\"checkbox\"]'):null;" +
+      "var inp=wrap?wrap.querySelector('.d-datepicker input.d-text'):null;" +
+      "var pop=document.querySelector('.post-time-date-picker-popover-class');" +
+      "var pubBtn=document.querySelector('xhs-publish-btn');" +
+      "return {" +
+      "  checked:!!(cb&&cb.checked)," +
+      "  value:inp?String(inp.value||'').trim():''," +
+      "  popoverVisible:!!(pop&&pop.getBoundingClientRect().height>0)," +
+      "  submitText:pubBtn?String(pubBtn.getAttribute('submit-text')||''):''" +
+      "};" +
+      "})()"
+  );
+}
+
+export async function setXhsSchedule(page, schedule) {
+  if (!schedule || !schedule.formatted) return false;
+  console.log("[xhs] 准备设置小红书平台定时发布:", schedule.formatted);
+
+  await page.waitForSelector(".post-time-wrapper", {
+    timeout: WAIT_SELECTOR_APPEAR_MS,
+  });
+
+  // 1. 开启定时发布开关（未开时点击 .d-switch）
+  const initialState = await readXhsScheduleState(page);
+  if (!initialState.checked) {
+    const swId = await page.evaluate(
+      "(function(){" +
+        "var sw=document.querySelector('.post-time-wrapper .d-switch');" +
+        "if(!sw)return '';" +
+        "sw.scrollIntoView({block:'center',inline:'center'});" +
+        "var id='__xhs_sched_sw_'+Date.now();" +
+        "sw.setAttribute('id',id);" +
+        "return id;" +
+        "})()"
+    );
+    if (!swId) throw new Error("未找到小红书「定时发布」开关");
+    await clickElementById(page, swId, "定时发布开关");
+    await pollPageUntil(
+      page,
+      "(function(){" +
+        "var cb=document.querySelector('.post-time-wrapper input[type=\"checkbox\"]');" +
+        "var inp=document.querySelector('.post-time-wrapper .d-datepicker input.d-text');" +
+        "return !!(cb&&cb.checked&&inp);" +
+        "})()",
+      10000
+    );
+    await page.waitForTimeout(500);
+  }
+
+  // 2. 打开日期时间选择弹层（禁止直接清空输入框，否则组件会自动关闭定时开关）
+  const pickerId = await page.evaluate(
+    "(function(){" +
+      "var el=document.querySelector('.post-time-wrapper .d-datepicker');" +
+      "if(!el)return '';" +
+      "el.scrollIntoView({block:'center',inline:'center'});" +
+      "var id='__xhs_sched_picker_'+Date.now();" +
+      "el.setAttribute('id',id);" +
+      "return id;" +
+      "})()"
+  );
+  if (!pickerId) throw new Error("未找到小红书定时发布日期选择框");
+  await clickElementById(page, pickerId, "定时发布日期选择框");
+
+  await pollPageUntil(
+    page,
+    "(function(){" +
+      "var pop=document.querySelector('.post-time-date-picker-popover-class');" +
+      "return !!(pop&&pop.getBoundingClientRect().height>50);" +
+      "})()",
+    10000
+  );
+  await page.waitForTimeout(400);
+
+  // 3. 对齐日历年月（最多翻 12 次）
+  const targetYm = schedule.year * 12 + schedule.month;
+  for (let step = 0; step < 12; step++) {
+    const headerYm = await page.evaluate(
+      "(function(){" +
+        "var h=document.querySelector('.post-time-date-picker-popover-class .d-datepicker-header');" +
+        "if(!h)return null;" +
+        "var m=(h.innerText||h.textContent||'').match(/(\\d{4})\\s*年\\s*(\\d{1,2})\\s*月/);" +
+        "if(!m)return null;" +
+        "return {year:Number(m[1]),month:Number(m[2])};" +
+        "})()"
+    );
+    if (!headerYm) break;
+    const curYm = headerYm.year * 12 + headerYm.month;
+    if (curYm === targetYm) break;
+    const iconIdx = curYm < targetYm ? 4 : 1;
+    const navId = await page.evaluate(
+      "(function(idx){" +
+        "var icons=document.querySelectorAll('.post-time-date-picker-popover-class .d-datepicker-header .d-clickable');" +
+        "var el=icons[idx];" +
+        "if(!el)return '';" +
+        "var id='__xhs_sched_nav_'+Date.now();" +
+        "el.setAttribute('id',id);" +
+        "return id;" +
+        "})(" +
+        iconIdx +
+        ")"
+    );
+    if (!navId) break;
+    await clickElementById(page, navId, "日历翻月按钮");
+    await page.waitForTimeout(300);
+  }
+
+  // 4. 点选目标日期（排除 disabled 与跨月 placeholder）
+  const dayId = await page.evaluate(
+    "(function(dayStr){" +
+      "var pop=document.querySelector('.post-time-date-picker-popover-class');" +
+      "if(!pop)return '';" +
+      "var cells=pop.querySelectorAll('.d-datepicker-cell:not(.disabled)');" +
+      "var hit=null;" +
+      "for(var i=0;i<cells.length;i++){" +
+      "var t=(cells[i].textContent||'').trim();" +
+      "if(t!==dayStr)continue;" +
+      "if(String(cells[i].className||'').indexOf('color-text-placeholder')===-1){hit=cells[i];break;}" +
+      "if(!hit)hit=cells[i];" +
+      "}" +
+      "if(!hit)return '';" +
+      "var id='__xhs_sched_day_'+Date.now();" +
+      "hit.setAttribute('id',id);" +
+      "return id;" +
+      "})(" +
+      JSON.stringify(String(schedule.day)) +
+      ")"
+  );
+  if (!dayId) {
+    throw new Error(`小红书定时日历中无法选择日期 ${schedule.year}-${pad2(schedule.month)}-${pad2(schedule.day)}`);
+  }
+  await clickElementById(page, dayId, `日历日期 ${schedule.day}`);
+  await page.waitForTimeout(400);
+
+  // 5. 点选小时
+  const hourStr = pad2(schedule.hour);
+  const hourId = await page.evaluate(
+    "(function(hStr){" +
+      "var pop=document.querySelector('.post-time-date-picker-popover-class');" +
+      "var bars=pop?pop.querySelectorAll('.d-timepicker-timebar'):[];" +
+      "if(bars.length<2)return '';" +
+      "var items=bars[0].querySelectorAll('.d-timepicker-time');" +
+      "for(var i=0;i<items.length;i++){" +
+      "if(String(items[i].className||'').indexOf('disabled')!==-1)continue;" +
+      "var digits=(items[i].textContent||'').replace(/[^0-9]/g,'');" +
+      "if(digits===hStr){" +
+      "items[i].scrollIntoView({block:'center'});" +
+      "var id='__xhs_sched_hr_'+Date.now();" +
+      "items[i].setAttribute('id',id);" +
+      "return id;" +
+      "}" +
+      "}" +
+      "return '';" +
+      "})(" +
+      JSON.stringify(hourStr) +
+      ")"
+  );
+  if (!hourId) {
+    throw new Error(`小红书定时选择器中无法选择小时 ${hourStr}`);
+  }
+  await clickElementById(page, hourId, `小时 ${hourStr}`);
+  await page.waitForTimeout(400);
+
+  // 6. 点选分钟
+  const minStr = pad2(schedule.minute);
+  const minId = await page.evaluate(
+    "(function(mStr){" +
+      "var pop=document.querySelector('.post-time-date-picker-popover-class');" +
+      "var bars=pop?pop.querySelectorAll('.d-timepicker-timebar'):[];" +
+      "if(bars.length<2)return '';" +
+      "var items=bars[1].querySelectorAll('.d-timepicker-time');" +
+      "for(var i=0;i<items.length;i++){" +
+      "if(String(items[i].className||'').indexOf('disabled')!==-1)continue;" +
+      "var digits=(items[i].textContent||'').replace(/[^0-9]/g,'');" +
+      "if(digits===mStr){" +
+      "items[i].scrollIntoView({block:'center'});" +
+      "var id='__xhs_sched_min_'+Date.now();" +
+      "items[i].setAttribute('id',id);" +
+      "return id;" +
+      "}" +
+      "}" +
+      "return '';" +
+      "})(" +
+      JSON.stringify(minStr) +
+      ")"
+  );
+  if (!minId) {
+    throw new Error(`小红书定时选择器中无法选择分钟 ${minStr}`);
+  }
+  await clickElementById(page, minId, `分钟 ${minStr}`);
+  await page.waitForTimeout(400);
+
+  // 7. 收起日期弹层（点标题框，避免点到「更多设置」折叠头或定时开关）
+  const neutralId = await page.evaluate(
+    "(function(){" +
+      "var el=document.querySelector('.publish-page-content-base .edit-container .d-input input.d-text');" +
+      "if(!el)return '';" +
+      "var id='__xhs_sched_blur_'+Date.now();" +
+      "el.setAttribute('id',id);" +
+      "return id;" +
+      "})()"
+  );
+  if (neutralId) {
+    await clickElementById(page, neutralId, "收起日期弹层");
+  }
+  await page.waitForTimeout(600);
+
+  // 8. 严格回读确认
+  const state = await readXhsScheduleState(page);
+  if (
+    !state.checked ||
+    (state.value !== schedule.formatted && state.value !== `${schedule.formatted}:00`) ||
+    state.popoverVisible ||
+    (state.submitText && state.submitText !== "定时发布")
+  ) {
+    throw new Error(
+      `小红书定时发布回读不一致（期望 ${schedule.formatted}，实际 checked=${state.checked}, value="${state.value}", popoverVisible=${state.popoverVisible}, submitText="${state.submitText}"）`
+    );
+  }
+  console.log("[xhs] 平台定时发布已设置并回读确认:", JSON.stringify(state));
+  return true;
 }
 
 function xhsTypeDelay() {
@@ -392,20 +934,6 @@ export default async function (page, data, window, event) {
 
   await waitXhs(page);
 
-  // === PK封面开关：不需要 PK 封面，若页面默认开启则关闭 ===
-  try {
-    await closeCheckedXhsPkCoverSwitch(page);
-  } catch (err) {
-    console.warn("小红书PK封面开关处理未完成:", err?.message || err);
-  }
-
-  // 选择内容类型声明（无标注 / 不支持值会跳过）
-  try {
-    await selectXhsCreativeStatement(page, data);
-  } catch (e) {
-    console.warn("小红书内容类型声明选择未完成:", e?.message || e);
-  }
-
   try {
     // 等视频上传完成：新版小红书在 .video-plugin-title-action 出现 "重新上传" 文案表示上传完成。
     // 老版兼容：找任何带 src 的 <video>。超时 2 分钟，到点不抛错继续。
@@ -434,10 +962,45 @@ export default async function (page, data, window, event) {
       console.log("[xhs] 视频上传等待超时，继续走发布流程");
     }
 
+    // === PK封面开关：不需要 PK 封面，若页面默认开启则关闭 ===
+    try {
+      await closeCheckedXhsPkCoverSwitch(page);
+    } catch (err) {
+      console.warn("小红书PK封面开关处理未完成:", err?.message || err);
+    }
+
+    // === 自定义封面上传：显式传 coverPath 时必须成功生效，失败中止发布 ===
+    const coverPath = data.data && data.data.coverPath;
+    if (coverPath) {
+      await uploadXhsCustomCover(page, coverPath);
+      try {
+        await closeCheckedXhsPkCoverSwitch(page);
+      } catch (_) {}
+    }
+
+    // 选择内容类型声明（无标注 / 不支持值会跳过）
+    try {
+      await selectXhsCreativeStatement(page, data);
+    } catch (e) {
+      console.warn("小红书内容类型声明选择未完成:", e?.message || e);
+    }
+
+    // === 小工具挂载：显式传 xhsMinitool 时必须挂载并回读确认，失败中止发布 ===
+    const xhsMinitool = data.publishOptions && data.publishOptions.xhsMinitool;
+    if (xhsMinitool) {
+      await selectXhsMinitool(page, xhsMinitool);
+    }
+
+    // === 平台原生定时发布：非草稿模式下开启定时开关并选择预约时间，回读确认 ===
+    const platformSchedule = !isDraftMode ? data.platformSchedule : null;
+    if (platformSchedule) {
+      await setXhsSchedule(page, platformSchedule);
+    }
+
     // 新版发布按钮在 <xhs-publish-btn> 的 closed shadow root 里，
     // 标准 DOM API 拿不到内部 button。改用鼠标坐标点击：浏览器会自然把点击事件路由进 shadow 内部。
-    // 宿主元素属性: is-publish="true" is-save-draft="true" submit-text="发布" save-text="暂存离开"
-    // 内部布局是 .publish-page-publish-btn 横向 flex：左=暂存离开，右=发布
+    // 宿主元素属性: is-publish="true" is-save-draft="true" submit-text="发布"/"定时发布" save-text="暂存离开"
+    // 内部布局是 .publish-page-publish-btn 横向 flex：左=暂存离开，右=发布/定时发布
     console.log("[xhs] 等 xhs-publish-btn 宿主出现...");
     let hostHandle = null;
     try {
@@ -473,6 +1036,22 @@ export default async function (page, data, window, event) {
       }
     }
 
+    // 提交前再核验一次定时发布状态，严防误点成立即发布
+    if (platformSchedule) {
+      const preCheck = await readXhsScheduleState(page);
+      if (
+        !preCheck.checked ||
+        (preCheck.value !== platformSchedule.formatted &&
+          preCheck.value !== `${platformSchedule.formatted}:00`) ||
+        preCheck.popoverVisible ||
+        (preCheck.submitText && preCheck.submitText !== "定时发布")
+      ) {
+        throw new Error(
+          `小红书定时发布提交前状态变化，已停止提交：${JSON.stringify(preCheck)}`
+        );
+      }
+    }
+
     // 用 page.mouse.click 在宿主对应位置点 —— 坐标会被浏览器路由进 closed shadow 内部 button
     const box = await hostHandle.boundingBox();
     if (!box) throw new Error("发布按钮宿主无 boundingBox（未渲染或被遮挡）");
@@ -480,19 +1059,23 @@ export default async function (page, data, window, event) {
       "[xhs] 宿主 box=",
       JSON.stringify({ x: box.x, y: box.y, w: box.width, h: box.height })
     );
-    // 基于 .publish-page-publish-btn 左上角的偏移量，加入随机抖动避免被风控识别为固定坐标点击
-    //   暂存离开：left ~300px, top ~40px
-    //   发布：    left ~450px, top ~40px
-    const jitterX = getRandomInt(-12, 12);
-    const jitterY = getRandomInt(-8, 8);
-    const baseX = isDraftMode ? 300 : 450;
-    const baseY = 40;
-    const cx = box.x + baseX + jitterX;
-    const cy = box.y + baseY + jitterY;
+    // 基于宿主横向居中计算两个按钮的坐标（兼容不同窗口宽度）：
+    // 左按钮「暂存离开」在中心左侧 ~75px，右按钮「发布/定时发布」在中心右侧 ~75px
+    const jitterX = getRandomInt(-8, 8);
+    const jitterY = getRandomInt(-5, 5);
+    const centerX = box.width > 0 ? box.x + box.width / 2 : box.x + 375;
+    const cx = centerX + (isDraftMode ? -75 : 75) + jitterX;
+    const cy = box.y + (box.height > 0 ? box.height / 2 : 40) + jitterY;
 
-    const targetText = isDraftMode ? "暂存离开" : "发布";
+    const targetText = isDraftMode
+      ? "暂存离开"
+      : platformSchedule
+      ? "定时发布"
+      : "发布";
     const urlBefore = readPageUrl(page);
     let clickedOk = false;
+    let verifyGate = "";
+    const verifyWaitMs = Number(data.xhsVerifyWaitMs) > 0 ? Number(data.xhsVerifyWaitMs) : 75000;
     for (let attempt = 1; attempt <= 2; attempt++) {
       // 模拟鼠标移动轨迹：先移到附近位置，再点击，避免从 (0,0) 直接跳变
       const preX = cx + getRandomInt(-20, 20);
@@ -505,6 +1088,57 @@ export default async function (page, data, window, event) {
           cx
         )},${Math.round(cy)})`
       );
+      await page.waitForTimeout(2000);
+
+      // 优先检查是否弹出小红书安全/扫码验证：一旦弹窗出现，不要盲目二次点击
+      verifyGate = await detectXhsVerificationGate(page);
+      if (verifyGate) {
+        console.warn(
+          `[xhs] ⚠️ 检测到小红书「${verifyGate}」弹窗，请在已打开窗口中使用小红书 App 扫码/完成验证（最多等待 ${Math.round(
+            verifyWaitMs / 1000
+          )} 秒）...`
+        );
+        const deadline = Date.now() + verifyWaitMs;
+        while (Date.now() < deadline) {
+          await page.waitForTimeout(1500);
+          const stillThereNow = await page.evaluate(
+            "(function(){return !!document.querySelector('xhs-publish-btn');})()"
+          );
+          if (!stillThereNow) {
+            console.log("[xhs] 验证完成后发布按钮已消失，发布动作生效");
+            clickedOk = true;
+            verifyGate = "";
+            break;
+          }
+          const gateNow = await detectXhsVerificationGate(page);
+          if (!gateNow) {
+            console.log("[xhs] 安全验证弹窗已关闭，检查提交状态...");
+            await page.waitForTimeout(2000);
+            const stillAfterClose = await page.evaluate(
+              "(function(){return !!document.querySelector('xhs-publish-btn');})()"
+            );
+            if (!stillAfterClose) {
+              clickedOk = true;
+              verifyGate = "";
+              break;
+            }
+            verifyGate = "";
+            break;
+          }
+        }
+        if (clickedOk || verifyGate) break;
+      }
+
+      // 验证成功：宿主消失/换页/属性变化
+      const stillThereBeforeWait = await page.evaluate(
+        "(function(){return !!document.querySelector('xhs-publish-btn');})()"
+      );
+      if (!stillThereBeforeWait) {
+        console.log(`[xhs] xhs-publish-btn 宿主已消失，发布动作生效`);
+        clickedOk = true;
+        break;
+      }
+
       if (attempt < 2) {
         const secondClickDelay = getXhsSecondClickDelayMs();
         console.log(`[xhs] 等待 ${secondClickDelay}ms 后判断是否第二次点击`);
@@ -512,7 +1146,9 @@ export default async function (page, data, window, event) {
       } else {
         await waitXhs(page, 2500, 4500);
       }
-      // 验证成功：宿主消失/换页/属性变化
+      // 再次检查是否触发验证或已消失
+      verifyGate = await detectXhsVerificationGate(page);
+      if (verifyGate) break;
       const stillThere = await page.evaluate(
         "(function(){return !!document.querySelector('xhs-publish-btn');})()"
       );
@@ -524,6 +1160,11 @@ export default async function (page, data, window, event) {
     }
 
     if (!clickedOk) {
+      if (verifyGate) {
+        throw new Error(
+          `小红书发布触发「${verifyGate}」验证，等待人工完成验证超时，请使用小红书 App 扫码验证后重试`
+        );
+      }
       // 最后 dump 一下宿主属性，便于排查
       const attrDump = await page.evaluate(
         "(function(){" +
@@ -537,7 +1178,11 @@ export default async function (page, data, window, event) {
     }
 
     console.log(
-      isDraftMode ? "✅ 小红书视频已保存草稿" : "✅ 小红书视频上传成功"
+      isDraftMode
+        ? "✅ 小红书视频已保存草稿"
+        : platformSchedule
+        ? `✅ 小红书视频已预约定时发布 (${platformSchedule.formatted})`
+        : "✅ 小红书视频上传成功"
     );
     await replyPublishOutcome({
       page,
@@ -546,7 +1191,11 @@ export default async function (page, data, window, event) {
       event,
       urlBefore,
       isDraftMode,
-      successMessage: isDraftMode ? "保存草稿成功" : "上传成功",
+      successMessage: isDraftMode
+        ? "保存草稿成功"
+        : platformSchedule
+        ? `定时发布成功 (${platformSchedule.formatted})`
+        : "上传成功",
       // 草稿保存成功后用户需回到Zen FlowCast手动发布，web 窗口已无用，强制关闭；
       // 直接发布仍保留保守模式（closeWindowAfterPublish=false）让用户核对。
       closeWindowData: isDraftMode

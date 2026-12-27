@@ -1,5 +1,5 @@
-const limits = { 抖音: [2, 14], 视频号: [1, 30] };
-const canonical = { dy: '抖音', sph: '视频号' };
+const limits = { 抖音: [2, 14], 视频号: [1, 30], 小红书: [1, 14] };
+const canonical = { dy: '抖音', sph: '视频号', xhs: '小红书', xiaohongshu: '小红书' };
 const pad = (value) => String(value).padStart(2, '0');
 
 export function normalizeScheduleMode(raw, { hasPublishAt, platform } = {}) {
@@ -8,7 +8,7 @@ export function normalizeScheduleMode(raw, { hasPublishAt, platform } = {}) {
   }
   const supported = Boolean(limits[canonical[platform] || platform]);
   if (raw === 'platform' && (!supported || !hasPublishAt)) {
-    throw new Error('平台预约需要抖音或视频号，并提供预约时间');
+    throw new Error('平台预约需要抖音、视频号或小红书，并提供预约时间');
   }
   return raw || (hasPublishAt && supported ? 'platform' : 'local');
 }

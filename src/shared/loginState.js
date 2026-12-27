@@ -22,13 +22,16 @@ export const LOGIN_COOKIE_RULE = {
   掘金: c => c.name === "passport_csrf_token" && !!c.value && c.value.length > 10,
 };
 
-/** 小红书需要多个 cookie 同时存在才算登录 */
+/** 小红书旧版创作者 SSO 4 件套 cookie */
 export const XHS_LOGIN_COOKIE_NAMES = [
   "access-token-creator.xiaohongshu.com",
   "customer-sso-sid",
   "galaxy_creator_session_id",
   "x-user-id-creator.xiaohongshu.com",
 ];
+
+/** 小红书新版创作者/主站共用登录态主 cookie */
+export const XHS_WEB_LOGIN_COOKIE_NAMES = ["web_session"];
 
 /**
  * 取 cookie 过期时间（毫秒）；无过期时间（会话 cookie）返回 null。
@@ -55,20 +58,42 @@ export function evaluateLoginCookies(platform, cookies, nowMs = Date.now()) {
   const list = Array.isArray(cookies) ? cookies : [];
 
   if (platform === "小红书") {
+    // 1) 新版创作者后台登录态：主凭据为 .xiaohongshu.com 的 web_session（常伴随 id_token）
+    const webSession = list.find(
+      c => c && c.name === "web_session" && !!c.value
+    );
+    if (webSession) {
+      const exp = getCookieExpireMs(webSession);
+      if (exp == null || exp > nowMs) {
+        const idToken = list.find(c => c && c.name === "id_token" && !!c.value);
+        const idExp = idToken ? getCookieExpireMs(idToken) : null;
+        if (idExp == null || idExp > nowMs) {
+          const validExps = [exp, idExp].filter(v => v != null);
+          return {
+            loggedIn: true,
+            reason: "",
+            expireMs: validExps.length ? Math.min(...validExps) : null,
+          };
+        }
+      }
+    }
+
+    // 2) 兼容旧版创作者 SSO 4 件套
     const hits = new Map();
     for (const c of list) {
-      if (!XHS_LOGIN_COOKIE_NAMES.includes(c.name) || !c.value) continue;
+      if (!c || !XHS_LOGIN_COOKIE_NAMES.includes(c.name) || !c.value) continue;
       const exp = getCookieExpireMs(c);
-      if (exp == null || exp <= nowMs) continue;
+      if (exp != null && exp <= nowMs) continue;
       hits.set(c.name, exp);
     }
     if (!XHS_LOGIN_COOKIE_NAMES.every(name => hits.has(name))) {
       return { loggedIn: false, reason: "登录 cookie 不完整或已过期", expireMs: null };
     }
+    const validExps = [...hits.values()].filter(v => v != null);
     return {
       loggedIn: true,
       reason: "",
-      expireMs: Math.min(...hits.values()),
+      expireMs: validExps.length ? Math.min(...validExps) : null,
     };
   }
 

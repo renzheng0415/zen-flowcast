@@ -11,6 +11,11 @@ const XHS_KEY_COOKIE_NAMES = [
   "customer-sso-sid",
   "galaxy_creator_session_id",
   "x-user-id-creator.xiaohongshu.com",
+  "web_session",
+  "id_token",
+  "a1",
+  "webId",
+  "gid",
 ];
 
 const XHS_CREATOR_DOMAIN = "creator.xiaohongshu.com";

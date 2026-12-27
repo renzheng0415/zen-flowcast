@@ -108,6 +108,17 @@ async function main() {
     isPlatformLoginUrl("抖音", "https://channels.weixin.qq.com/login.html"),
     false
   );
+  assert.strictEqual(
+    isPlatformLoginUrl("小红书", "https://creator.xiaohongshu.com/login"),
+    true
+  );
+  assert.strictEqual(
+    isPlatformLoginUrl(
+      "小红书",
+      "https://creator.xiaohongshu.com/publish/publish?from=menu&target=video"
+    ),
+    false
+  );
   console.log("test-electron-startup passed");
 }
 

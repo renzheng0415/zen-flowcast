@@ -94,7 +94,8 @@
     "test:devtools-endpoint": "node scripts/test-devtools-endpoint.js",
     "test:scheduled-dedupe": "node scripts/test-scheduled-dedupe.js",
     "test:fans-history": "node scripts/test-fans-history.js",
-    "test:toutiao-stats": "node scripts/test-toutiao-stats.js"
+    "test:toutiao-stats": "node scripts/test-toutiao-stats.js",
+    "test:xhs-publish-upgrades": "node scripts/test-xhs-publish-upgrades.js"
   },
   "build": {
     "forceCodeSigning": false,

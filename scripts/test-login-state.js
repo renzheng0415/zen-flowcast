@@ -147,6 +147,49 @@ assert.strictEqual(
 
   const missing = full.slice(0, 3);
   assert.strictEqual(evaluateLoginCookies("小红书", missing, NOW).loggedIn, false);
+
+  // 新版创作者后台 cookie：web_session (+ id_token) 未过期 → 已登录
+  const modern = evaluateLoginCookies(
+    "小红书",
+    [
+      { name: "a1", value: "anon", expirationDate: FUTURE },
+      { name: "web_session", value: "sess_token_value", expirationDate: FUTURE + 10 },
+      { name: "id_token", value: "id_tok_value", expirationDate: FUTURE + 5 },
+    ],
+    NOW
+  );
+  assert.strictEqual(modern.loggedIn, true);
+  assert.strictEqual(modern.expireMs, (FUTURE + 5) * 1000, "应取 web_session 与 id_token 最早过期时间");
+
+  // 仅 web_session 且无 expirationDate（会话 cookie）也应判定为已登录
+  assert.strictEqual(
+    evaluateLoginCookies("小红书", [{ name: "web_session", value: "sess_only" }], NOW).loggedIn,
+    true
+  );
+
+  // web_session 已过期 → 未登录
+  assert.strictEqual(
+    evaluateLoginCookies(
+      "小红书",
+      [{ name: "web_session", value: "expired_sess", expirationDate: PAST }],
+      NOW
+    ).loggedIn,
+    false
+  );
+
+  // 仅有匿名设备 cookie（a1 / webId / gid）→ 未登录
+  assert.strictEqual(
+    evaluateLoginCookies(
+      "小红书",
+      [
+        { name: "a1", value: "x", expirationDate: FUTURE },
+        { name: "webId", value: "y", expirationDate: FUTURE },
+        { name: "gid", value: "z", expirationDate: FUTURE },
+      ],
+      NOW
+    ).loggedIn,
+    false
+  );
 }
 
 /* 10) 未知平台 / 空输入不炸 */

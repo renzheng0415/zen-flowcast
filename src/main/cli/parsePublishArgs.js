@@ -57,6 +57,7 @@ export function parsePublishArgs(subArgv) {
     dyLinkValue: null,
     ksLinkType: null,
     ksLinkValue: null,
+    xhsMinitool: null,
     publishOptions: {},
   };
 
@@ -137,6 +138,12 @@ export function parsePublishArgs(subArgv) {
       // 快手商品挂车快捷参数：等价于 --ks-link-type product --ks-link-value <货架商品完整名称>
       out.ksLinkType = VIDEO_LINK_TYPES.PRODUCT;
       out.ksLinkValue = args[++i];
+    } else if (a === "--xhs-minitool") {
+      const value = args[++i];
+      if (!value || value.startsWith("--")) {
+        return { ok: false, error: "--xhs-minitool 缺少小工具名称" };
+      }
+      out.xhsMinitool = value;
     }
   }
 
@@ -301,6 +308,24 @@ export function parsePublishArgs(subArgv) {
   } else {
     out.ksLinkType = null;
     out.ksLinkValue = null;
+  }
+
+  if (out.platform === "小红书") {
+    const mini = out.xhsMinitool == null ? "" : String(out.xhsMinitool).trim();
+    if (mini) {
+      if (/[\r\n\t\u0000-\u001f]/.test(mini) || [...mini].length > 100) {
+        return {
+          ok: false,
+          error: "--xhs-minitool 小工具名称无效（最多 100 字，不能包含控制字符）",
+        };
+      }
+      out.xhsMinitool = mini;
+      out.publishOptions = { ...out.publishOptions, xhsMinitool: mini };
+    } else {
+      out.xhsMinitool = null;
+    }
+  } else {
+    out.xhsMinitool = null;
   }
 
   if (!out.file && !out.dir) {
@@ -532,6 +557,18 @@ export function publishBodyToArgv(body) {
     "--ks-product-name"
   );
 
+  const xhsMinitool =
+    pickBodyValue(body, ["xhsMinitool", "xhs-minitool"]) ||
+    (body.platformOptions &&
+      body.platformOptions.xhs &&
+      body.platformOptions.xhs.minitool != null &&
+      String(body.platformOptions.xhs.minitool).trim() !== ""
+      ? String(body.platformOptions.xhs.minitool).trim()
+      : null);
+  if (xhsMinitool) {
+    argv.push("--xhs-minitool", xhsMinitool);
+  }
+
   return argv;
 }
 
@@ -584,6 +621,8 @@ const SHARED_PUBLISH_BODY_KEYS = [
   "sphSeriesId",
   "sph-series-id",
   "seriesId",
+  "xhsMinitool",
+  "xhs-minitool",
 ];
 
 function extractSharedPublishBody(body) {
@@ -799,7 +838,7 @@ export function publishHelpText() {
       --cs, --creative-statement <val>  creative statement value for single-file mode.
                             Valid values: none | ai_generated | fiction | marketing | personal_opinion | repost | self_made_no_repost
                             (self_made_no_repost is blbl-only). Default: none.
-      --cover <path>    自定义封面图片路径（抖音/快手/视频号生效；竖封面 3:4 比例最佳，
+      --cover <path>    自定义封面图片路径（抖音/快手/视频号/小红书生效；竖封面 3:4 比例最佳，
                             抖音横封面基于竖封面自动生成；视频号仅收 jpg/png）。
                             单文件模式传绝对路径；--dir 批量模式下全局覆盖 xlsx「封面」列，
                             未传时用 xlsx 每行的封面列（相对路径相对视频目录解析）
@@ -818,7 +857,7 @@ export function publishHelpText() {
                             • 百家号/头条：当前代码不消费 bq，无需填。
       --publish-at <t>  一次性定时发布，格式 "YYYY-MM-DD HH:mm:ss"。创建后立即写入发布历史，
                             平台预约须回读确认。本机到点发布要求应用在线。
-      --schedule-mode <platform|local>  抖音/视频号默认使用平台预约，可选本机到点发布
+      --schedule-mode <platform|local>  抖音/视频号/小红书默认使用平台预约，可选本机到点发布
       --guard-config <path>  从本机 JSON 文件读取可选的内容规则
       --show            （已忽略）CLI 不显示自动化窗口
       --no-close-window 发布后不自动关窗（仅 GUI 显示窗口时有效；CLI 始终后台运行）
@@ -840,6 +879,7 @@ export function publishHelpText() {
                                 不是商品 ID（发布页按名称搜索）。等价于 --ks-link-type product --ks-link-value <名称>
       --ks-link-type <t>      快手链接类型：none | product
       --ks-link-value <v>     快手链接值：货架商品完整名称
+      --xhs-minitool <name>   小红书挂载小工具（创作者中心「添加小工具」列表中可见名称，如 啵啵玩具盒）
   -h, --help            显示帮助
 
 退出码 (单文件): 0 成功, 1 异常, 2 参数错误, 3 任务失败（上传未成功）, 4 已转存草稿需检查

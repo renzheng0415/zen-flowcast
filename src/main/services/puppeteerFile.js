@@ -235,6 +235,22 @@ function isExpectedPublishUrl(data, currentUrl) {
       );
     }
   }
+  if (data && data.pt === "小红书") {
+    try {
+      const current = new URL(currentUrl);
+      const expected = new URL(data.url);
+      return (
+        current.origin === expected.origin &&
+        current.pathname.indexOf("/publish/publish") === 0
+      );
+    } catch (_) {
+      return (
+        String(currentUrl || "").indexOf(
+          "https://creator.xiaohongshu.com/publish/publish"
+        ) === 0
+      );
+    }
+  }
   return false;
 }
 
