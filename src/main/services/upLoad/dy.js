@@ -1005,7 +1005,67 @@ async function verifyDyDescriptionBeforePublish(page, text, data) {
   await ensureDyTitleIntact(page, text.title, { context: "发布前复核重填后" });
 }
 
-async function setDySchedule(page, schedule) {
+export function parseDyScheduleInputValue(raw) {
+  const text = String(raw || "").trim();
+  const match = /^(\d{4}-\d{2}-\d{2})\s+(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(text);
+  if (!match) return null;
+  return {
+    date: match[1],
+    hour: Number(match[2]),
+    minute: Number(match[3]),
+    second: match[4] == null ? 0 : Number(match[4]),
+  };
+}
+
+/**
+ * 计算抖音 Semi 滚轮选中目标值所需的 scrollTop（抗 CSS transform: scale 动画失真）。
+ * Semi 弹层展开/切换时间面板时会做 scale 弹簧动画，getBoundingClientRect() 返回缩放后视口坐标，
+ * 而 scrollTop / clientHeight / scrollHeight 是未缩放布局坐标；必须先除以 scaleY 再与 scrollTop 合成。
+ */
+export function computeDyWheelTargetScrollTop({
+  scrollTop,
+  scrollHeight,
+  clientHeight,
+  offsetHeight,
+  boundsTop,
+  boundsHeight,
+  selectorTop,
+  selectorHeight,
+  items,
+}) {
+  const maxScrollTop = Math.max(0, scrollHeight - clientHeight);
+  if (scrollHeight <= clientHeight) return null;
+  const layoutHeight = offsetHeight > 0 ? offsetHeight : clientHeight;
+  const scaleY = layoutHeight > 0 && boundsHeight > 0 ? boundsHeight / layoutHeight : 1;
+  if (!Number.isFinite(scaleY) || scaleY < 0.5) return null;
+
+  const targetCenterY =
+    Number.isFinite(selectorTop) && Number.isFinite(selectorHeight) && selectorHeight > 0
+      ? selectorTop + selectorHeight / 2
+      : boundsTop + boundsHeight / 2;
+
+  const candidates = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (!item || !Number.isFinite(item.top) || !Number.isFinite(item.height)) continue;
+    const itemCenterY = item.top + item.height / 2;
+    const rawPosition = scrollTop + (itemCenterY - targetCenterY) / scaleY;
+    if (rawPosition < -0.5 || rawPosition > maxScrollTop + 0.5) continue;
+    const position = Math.min(maxScrollTop, Math.max(0, rawPosition));
+    candidates.push({ index: i, position, rawPosition });
+  }
+  if (!candidates.length) return null;
+  const nearest = candidates.reduce((a, b) =>
+    Math.abs(a.position - scrollTop) <= Math.abs(b.position - scrollTop) ? a : b
+  );
+  return {
+    ...nearest,
+    scaleY,
+    maxScrollTop,
+  };
+}
+
+export async function setDySchedule(page, schedule) {
   const readScheduledRadio = (click) => {
     const labels = [...document.querySelectorAll('label,[role="radio"]')].filter((node) => node.getClientRects().length);
     const text = (node) => node.textContent.trim().replace(/\s/g, "");
@@ -1045,6 +1105,48 @@ async function setDySchedule(page, schedule) {
     }
   };
 
+  const clickMonthStep = async (step) => {
+    const handle = await page.waitForFunction((panelSelector, step) => {
+      const visibleEnabled = (node) =>
+        Boolean(node)
+        && node.getClientRects().length > 0
+        && getComputedStyle(node).visibility === "visible"
+        && !node.disabled
+        && !node.closest('[disabled],[aria-disabled="true"],[class*="-switch-time-disabled"]');
+      const panels = [...document.querySelectorAll(panelSelector)].filter(visibleEnabled);
+      if (panels.length !== 1) return false;
+      const root = panels[0];
+      const ariaName = step > 0 ? "Next month" : "Previous month";
+      const byAria = [...root.querySelectorAll(`[aria-label="${ariaName}"]`)].filter(visibleEnabled);
+      if (byAria.length === 1) return byAria[0];
+
+      // 抖音现版 Semi 日历导航按钮没有 aria-label，需通过导航栏内 chevron 图标或按钮位置定位。
+      const navContainer = root.querySelector('[class$="-datepicker-navigation"]');
+      if (!navContainer) return false;
+      const iconToken = step > 0 ? "chevron_right" : "chevron_left";
+      const navButtons = [...navContainer.querySelectorAll("button")].filter((btn) =>
+        visibleEnabled(btn) && !btn.closest('[class$="-datepicker-navigation-month"]'));
+      const byIcon = navButtons.filter((btn) => {
+        if (btn.querySelector(`[class*="${iconToken}"]`)) return true;
+        return [...btn.querySelectorAll("use")].some((useEl) => {
+          const href = useEl.getAttribute("href") || useEl.getAttribute("xlink:href") || "";
+          return href.includes(iconToken);
+        });
+      });
+      if (byIcon.length === 1) return byIcon[0];
+      if (navButtons.length === 2) return step > 0 ? navButtons[1] : navButtons[0];
+      return false;
+    }, { timeout: 5000 }, panel, step).catch((error) => {
+      if (error.name === "TimeoutError") throw new Error("无法确认抖音预约切换月份控件，已停止提交");
+      throw error;
+    });
+    try {
+      await handle.asElement().click();
+    } finally {
+      await handle.dispose();
+    }
+  };
+
   await click(input, "时间输入");
   const timePanelOpen = await page.$$eval(`${panel} [x-open-type="time"]`, (nodes) =>
     nodes.some((node) => node.getClientRects().length && getComputedStyle(node).visibility === "visible"));
@@ -1061,7 +1163,7 @@ async function setDySchedule(page, schedule) {
       if (!shown) throw new Error("无法读取抖音预约日历月份，已停止提交");
       const step = (schedule.year - Number(shown[0])) * 12 + schedule.month - Number(shown[1]);
       if (Math.abs(step) > 1) throw new Error("抖音预约日历月份超出范围，已停止提交");
-      if (step) await click(`${panel} [aria-label="${step > 0 ? "Next" : "Previous"} month"]`, "切换月份");
+      if (step) await clickMonthStep(step);
     } finally {
       await calendar.dispose();
     }
@@ -1102,44 +1204,103 @@ async function setDySchedule(page, schedule) {
       await targetDay.dispose();
     }
     await click(`${panel} :is([aria-label="Switch to time panel"],[class$="-datepicker-switch-time"],[class*="-datepicker-switch-time "])`, "切换时间");
+    const MAX_WHEEL_ATTEMPTS = 4;
     for (const [unit, value, label] of [["hour", schedule.hour, "小时"], ["minute", schedule.minute, "分钟"]]) {
-      // 抖音的 Semi 滚轮会重复渲染两组数字，滚动到中央选中线后才提交数值。
+      // 抖音的 Semi 滚轮会重复渲染两组数字，且切入时间面板时存在 scale 弹簧动画；
+      // 按 scaleY 换算未缩放布局位移，并在受动画/挂载期复位干扰时有界重试 + 触发项点击，不放水回读校验。
       const column = `${panel} [class*="-scrolllist-item-wheel"][class$="-list-${unit}"]`;
-      const ready = await page.waitForFunction((column, value) => {
-        const columns = [...document.querySelectorAll(column)].filter((node) =>
-          node.getClientRects().length && getComputedStyle(node).visibility === "visible");
-        if (columns.length !== 1) return false;
-        const scroller = columns[0].querySelector('[class$="-scrolllist-list-outer"]');
-        if (!scroller || scroller.scrollHeight <= scroller.clientHeight) return false;
-        const bounds = scroller.getBoundingClientRect();
-        const center = bounds.top + scroller.clientHeight / 2;
-        const positions = [...scroller.querySelectorAll("li")].filter((item) => {
-          const match = item.textContent.trim().match(/^(\d{1,2})(?:时|分)?$/);
-          return match && Number(match[1]) === value
-            && !item.matches('[disabled],[aria-disabled="true"],[class*="-scrolllist-item-disabled"]');
-        }).map((item) => {
-          const rect = item.getBoundingClientRect();
-          return scroller.scrollTop + rect.top + rect.height / 2 - center;
-        }).filter((position) => position >= 0 && position <= scroller.scrollHeight - scroller.clientHeight);
-        if (!positions.length) return false;
-        const nearest = positions.reduce((a, b) =>
-          Math.abs(a - scroller.scrollTop) <= Math.abs(b - scroller.scrollTop) ? a : b);
-        scroller.scrollTo({ top: nearest, behavior: "instant" });
-        return true;
-      }, { timeout: 5000 }, column, value).catch((error) => {
-        if (error.name === "TimeoutError") throw new Error(`无法确认抖音预约${label}滚轮，已停止提交`);
-        throw error;
-      });
-      await ready.dispose();
-      const selected = await page.waitForFunction((input, unit, value, date) => {
-        const text = document.querySelector(input)?.value.trim();
-        if (!text?.startsWith(`${date} `)) return false;
-        return Number(text.slice(unit === "hour" ? 11 : 14, unit === "hour" ? 13 : 16)) === value;
-      }, { timeout: 5000 }, input, unit, value, date).catch((error) => {
-        if (error.name === "TimeoutError") throw new Error(`抖音预约${label}滚动后回读不一致，已停止提交`);
-        throw error;
-      });
-      await selected.dispose();
+      let unitSelected = false;
+      for (let attempt = 1; attempt <= MAX_WHEEL_ATTEMPTS; attempt++) {
+        const actionHandle = await page.waitForFunction((column, value, allowClickFallback) => {
+          const columns = [...document.querySelectorAll(column)].filter((node) =>
+            node.getClientRects().length && getComputedStyle(node).visibility === "visible");
+          if (columns.length !== 1) return false;
+          const colEl = columns[0];
+          const scroller = colEl.querySelector('[class$="-scrolllist-list-outer"]');
+          if (!scroller || scroller.scrollHeight <= scroller.clientHeight) return false;
+          const bounds = scroller.getBoundingClientRect();
+          const layoutHeight = scroller.offsetHeight || scroller.clientHeight;
+          const scaleY = layoutHeight > 0 && bounds.height > 0 ? bounds.height / layoutHeight : 1;
+          if (!Number.isFinite(scaleY) || scaleY < 0.5) return false;
+          const selectorEl = colEl.querySelector('[class$="-scrolllist-selector"]');
+          const selectorRect = selectorEl && selectorEl.getClientRects().length
+            ? selectorEl.getBoundingClientRect()
+            : null;
+          const targetCenterY = selectorRect && selectorRect.height > 0
+            ? selectorRect.top + selectorRect.height / 2
+            : bounds.top + bounds.height / 2;
+          const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+          const matchedItems = [...scroller.querySelectorAll("li")].filter((item) => {
+            const match = item.textContent.trim().match(/^(\d{1,2})(?:时|分)?$/);
+            return match && Number(match[1]) === value
+              && !item.matches('[disabled],[aria-disabled="true"],[class*="-scrolllist-item-disabled"]');
+          });
+          const candidates = matchedItems.map((item) => {
+            const rect = item.getBoundingClientRect();
+            const rawPosition = scroller.scrollTop + (rect.top + rect.height / 2 - targetCenterY) / scaleY;
+            if (rawPosition < -0.5 || rawPosition > maxScrollTop + 0.5) return null;
+            return {
+              item,
+              position: Math.min(maxScrollTop, Math.max(0, rawPosition)),
+            };
+          }).filter(Boolean);
+          if (!candidates.length) return false;
+          const nearest = candidates.reduce((a, b) =>
+            Math.abs(a.position - scroller.scrollTop) <= Math.abs(b.position - scroller.scrollTop) ? a : b);
+          const beforeTop = scroller.scrollTop;
+          scroller.scrollTo({ top: nearest.position, behavior: "instant" });
+          if (Math.abs(nearest.position - beforeTop) < 0.5) {
+            scroller.dispatchEvent(new Event("scroll"));
+          }
+          if (allowClickFallback) {
+            const afterRect = nearest.item.getBoundingClientRect();
+            if (afterRect.top >= bounds.top - 2 && afterRect.bottom <= bounds.bottom + 2) {
+              nearest.item.click();
+            }
+          }
+          return {
+            beforeTop,
+            targetTop: nearest.position,
+            afterTop: scroller.scrollTop,
+            scaleY,
+          };
+        }, { timeout: 5000 }, column, value, attempt >= 2).catch((error) => {
+          if (error.name === "TimeoutError") throw new Error(`无法确认抖音预约${label}滚轮，已停止提交`);
+          throw error;
+        });
+        const actionInfo = await actionHandle.jsonValue().catch(() => null);
+        await actionHandle.dispose();
+
+        try {
+          const selected = await page.waitForFunction((input, unit, value, date) => {
+            const text = document.querySelector(input)?.value.trim() || "";
+            const match = /^(\d{4}-\d{2}-\d{2})\s+(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(text);
+            if (!match || match[1] !== date) return false;
+            return Number(match[unit === "hour" ? 2 : 3]) === value;
+          }, { timeout: 1500 }, input, unit, value, date);
+          await selected.dispose();
+          unitSelected = true;
+          break;
+        } catch (error) {
+          if (error.name !== "TimeoutError") throw error;
+          const diag = await page.evaluate((input, column) => {
+            const val = document.querySelector(input)?.value.trim() || "";
+            const sel = document.querySelector(`${column} [class*="selected"]`)?.textContent.trim() || "";
+            const sc = document.querySelector(`${column} [class$="-scrolllist-list-outer"]`);
+            return { inputValue: val, selectedItem: sel, scrollTop: sc ? sc.scrollTop : null };
+          }, input, column).catch(() => ({}));
+          console.warn(
+            `[dy] 预约${label}第 ${attempt}/${MAX_WHEEL_ATTEMPTS} 次滚动回读未命中（期望 ${String(value).padStart(2, "0")}）`,
+            { actionInfo, diag }
+          );
+        }
+      }
+      if (!unitSelected) {
+        const actual = await page.$eval(input, (node) => node.value.trim()).catch(() => "");
+        throw new Error(
+          `抖音预约${label}滚动后回读不一致，已停止提交（期望 ${date} ${label}=${String(value).padStart(2, "0")}，实际 ${actual || "空"}）`
+        );
+      }
     }
   } else {
     // 兼容允许键入的表单版本。Puppeteer 需要分别按下和释放修饰键。
